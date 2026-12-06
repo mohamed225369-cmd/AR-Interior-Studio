@@ -152,7 +152,12 @@ class ArRenderer(
         pendingTap.getAndSet(null)?.let { handleTap(frame,it.first,it.second) }
         if(aimRequested) {
             aimRequested=false
-            if(mode!=EditMode.SELECT) handleTap(frame,width/2f,height/2f)
+            val aimedPlane=(planeHit(frame,width/2f,height/2f,false)?.trackable as? Plane)?.let { root(it) }
+            val aimedTarget=targetKind(aimedPlane)
+            if(ScanRules.canApply(mode,aimedTarget,aimedPlane!=null && aimedPlane in paints,
+                    selected!=null,objects.size,paints.size)) {
+                handleTap(frame,width/2f,height/2f)
+            } else notify("Target changed; aim at a ready surface")
         }
         val estimate=frame.lightEstimate
         val light=if(estimate.state==LightEstimate.State.VALID) estimate.pixelIntensity else 1f
@@ -173,11 +178,7 @@ class ArRenderer(
         val upCount=planes.size-wallCount
         val hit=planeHit(frame,width/2f,height/2f,false)
         val targetPlane=(hit?.trackable as? Plane)?.let { root(it) }
-        val target=when(targetPlane?.type) {
-            Plane.Type.VERTICAL -> ScanTarget.WALL
-            Plane.Type.HORIZONTAL_UPWARD_FACING -> ScanTarget.UPWARD
-            else -> ScanTarget.NONE
-        }
+        val target=targetKind(targetPlane)
         val painted=targetPlane!=null && targetPlane in paints
         val ready=ScanRules.canApply(mode,target,painted,selected!=null,objects.size,paints.size)
         val stage=if(ready || mode==EditMode.SELECT) ScanStage.READY else ScanStage.SCANNING
@@ -203,6 +204,11 @@ class ArRenderer(
         private val UPWARD_GUIDE=floatArrayOf(.94f,.70f,.29f)
         private val READY_GUIDE=floatArrayOf(.25f,1f,.61f)
         private val WAIT_GUIDE=floatArrayOf(1f,.48f,.28f)
+    }
+    private fun targetKind(plane:Plane?):ScanTarget = when(plane?.type) {
+        Plane.Type.VERTICAL -> ScanTarget.WALL
+        Plane.Type.HORIZONTAL_UPWARD_FACING -> ScanTarget.UPWARD
+        else -> ScanTarget.NONE
     }
     private fun root(plane:Plane):Plane {
         var p=plane
