@@ -31,3 +31,6 @@ Next engineering milestones: semantic indoor wall masks + temporal reprojection,
 2. Verify v0.3.1 is offered. Download and confirm Android's installer. Do not uninstall v0.3.0.
 3. Reopen and verify the header reads v0.3.1 and update state reads current. Confirm the camera, scanning guides and gallery export work.
 4. For future updates, test cached APK reuse after app restart, cache deletion recovery, bad hashes, and offline check/retry. Device execution is required; release publication alone does not prove successful installation.
+
+## v0.4.0
+Test Paint/Furniture tabs, custom color, opacity, preview, undo, and update flow. Verify target lock resets when moving across surfaces. Test foreground furniture and doorways, depth unavailable, paint spill and tracking in different lighting. Confirm saved photo excludes preview and guides. Compare task time, false hits, FPS and spill against v0.3.0 on A55; no measured accuracy claimed.

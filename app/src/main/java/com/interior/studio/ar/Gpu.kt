@@ -8,6 +8,7 @@ import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
 import com.interior.studio.core.Mesh
 import com.interior.studio.core.SurfaceFinish
+import com.interior.studio.core.TargetAccuracy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -28,6 +29,7 @@ internal class Gpu {
     private val uv=floats(FloatArray(8))
     private val ndc=floatArrayOf(-1f,-1f,1f,-1f,-1f,1f)
     private val corners=FloatArray(6)
+    private val depthSamples=FloatArray(9)
     private val vp=FloatArray(16)
     private val mvp=FloatArray(16)
     private val mv=FloatArray(16)
@@ -98,6 +100,21 @@ internal class Gpu {
         } else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,w,h,GL_LUMINANCE_ALPHA,GL_UNSIGNED_BYTE,out)
         hasDepth=true
     }
+    fun depthAt(u:Float,v:Float):Float {
+        val bytes=depthBytes ?: return 0f
+        if(!hasDepth || !u.isFinite() || !v.isFinite() || u !in 0f..1f || v !in 0f..1f) return 0f
+        val x=(u*depthWidth).toInt().coerceIn(0,depthWidth-1)
+        val y=(v*depthHeight).toInt().coerceIn(0,depthHeight-1)
+        var n=0
+        for(dy in -1..1) for(dx in -1..1) {
+            val xx=(x+dx).coerceIn(0,depthWidth-1)
+            val yy=(y+dy).coerceIn(0,depthHeight-1)
+            val index=(yy*depthWidth+xx)*2
+            depthSamples[n++]=((bytes.get(index).toInt() and 255)+
+                ((bytes.get(index+1).toInt() and 255) shl 8))*.001f
+        }
+        return TargetAccuracy.medianDepth(depthSamples)
+    }
     fun drawBackground() {
         glDisable(GL_DEPTH_TEST); glDepthMask(false); glDisable(GL_BLEND)
         glUseProgram(background); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_EXTERNAL_OES,cameraTexture)
@@ -116,6 +133,7 @@ internal class Gpu {
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_EXTERNAL_OES,cameraTexture)
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,depthTexture)
         u1i("uCamera",0); u1i("uDepth",1); u1i("uHasDepth",if(hasDepth) 1 else 0)
+        glUniform2f(u("uDepthStep"),1f/depthWidth.coerceAtLeast(1),1f/depthHeight.coerceAtLeast(1))
         glUniform2f(u("uUvOrigin"),corners[0],corners[1])
         glUniform2f(u("uUvX"),corners[2]-corners[0],corners[3]-corners[1])
         glUniform2f(u("uUvY"),corners[4]-corners[0],corners[5]-corners[1])
@@ -135,6 +153,7 @@ internal class Gpu {
         matrices(view,model)
         u1i("uPaint",1); u1i("uFinish",finish.finish.shaderId)
         glUniform3fv(u("uTint"),1,finish.rgb,0); glUniform1f(u("uSelected"),0f)
+        glUniform1f(u("uOpacity"),finish.opacity)
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
         val p=glGetAttribLocation(scene,"aPosition"); val normal=glGetAttribLocation(scene,"aNormal"); val color=glGetAttribLocation(scene,"aColor")
         glEnableVertexAttribArray(p); glVertexAttribPointer(p,3,GL_FLOAT,false,0,vertices)
@@ -226,22 +245,42 @@ internal class Gpu {
             uniform int uPaint;
             uniform int uFinish;
             uniform vec3 uTint;
-            uniform vec2 uUvOrigin,uUvX,uUvY;
-            uniform float uSelected,uLight,uGuideAlpha;
+            uniform vec2 uUvOrigin,uUvX,uUvY,uDepthStep;
+            uniform float uSelected,uLight,uGuideAlpha,uOpacity;
             varying vec4 vClip;
             varying float vDepth;
             varying vec3 vNormal;
             varying vec3 vColor;
             varying vec2 vLocal;
+            float realDepth(vec2 uv) {
+                vec4 d=texture2D(uDepth,clamp(uv,vec2(0.0),vec2(1.0)));
+                return (d.r*255.0+d.a*65280.0)*0.001;
+            }
+            float paintVisibility(float real,float expected) {
+                if(real<0.001) return 1.0;
+                float tolerance=max(0.085,expected*0.04);
+                return 1.0-smoothstep(tolerance,tolerance*1.8,abs(real-expected));
+            }
             void main(){
                 vec2 ndc=vClip.xy/vClip.w;
                 vec2 screen=ndc*0.5+0.5;
                 vec2 uv=uUvOrigin+screen.x*uUvX+screen.y*uUvY;
+                float visibility=1.0;
                 if(uHasDepth==1 && all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0)))){
-                    vec4 depthSample=texture2D(uDepth,uv);
-                    float real=(depthSample.r*255.0+depthSample.a*65280.0)*0.001;
-                    float tolerance=uPaint!=0?max(0.14,vDepth*0.045):max(0.07,vDepth*0.025);
-                    if(real>0.001 && vDepth>real+tolerance) discard;
+                    float real=realDepth(uv);
+                    if(uPaint==1) {
+                        float central=paintVisibility(real,vDepth);
+                        float neighbors=(
+                            paintVisibility(realDepth(uv+vec2(uDepthStep.x,0.0)),vDepth)+
+                            paintVisibility(realDepth(uv-vec2(uDepthStep.x,0.0)),vDepth)+
+                            paintVisibility(realDepth(uv+vec2(0.0,uDepthStep.y)),vDepth)+
+                            paintVisibility(realDepth(uv-vec2(0.0,uDepthStep.y)),vDepth))*0.25;
+                        visibility=min(central,mix(central,neighbors,0.55));
+                        if(visibility<0.02) discard;
+                    } else {
+                        float tolerance=max(0.075,vDepth*0.035);
+                        if(real>0.001 && vDepth>real+tolerance) discard;
+                    }
                 }
                 if(uPaint==2){
                     gl_FragColor=vec4(uTint,uGuideAlpha);
@@ -258,7 +297,10 @@ internal class Gpu {
                         float grout=max(step(0.985,g.x),step(0.985,g.y));
                         tint=mix(tint,vec3(0.36),grout);
                     }
-                    gl_FragColor=vec4(clamp(tint*clamp(luminance/0.60,0.25,1.35),0.0,1.0),0.82);
+                    vec3 shaded=clamp(tint*clamp(luminance/0.58,0.14,1.36),0.0,1.0);
+                    float highlight=smoothstep(0.72,1.0,luminance)*0.28;
+                    shaded=mix(shaded,vec3(luminance),highlight);
+                    gl_FragColor=vec4(shaded,uOpacity*visibility);
                 }else{
                     float diffuse=0.48+0.52*max(dot(normalize(vNormal),normalize(vec3(-0.35,0.85,0.4))),0.0);
                     vec3 base=mix(vColor,vec3(0.32,0.95,0.76),uSelected*0.16);

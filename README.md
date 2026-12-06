@@ -34,3 +34,6 @@ The app checks the public GitHub Releases endpoint automatically on launch (at m
 
 ### v0.3.1
 Shows the installed version in the camera header and the update download size and progress. A previously downloaded APK is reused after app restart only if its size, SHA-256, package, newer version and signer still match the latest published manifest. Missing cache files offer a new download; failed/no-release checks can retry automatically on resume after one minute, and manual checks remain available. Use signed v0.3.0 to test updating to v0.3.1.
+
+### v0.4.0
+Camera-first Paint/Furniture tabs, optional live preview, custom HEX colors, opacity, paint undo and compact menu. Targets require a 280 ms stable lock and conservative plane/depth validation. Paint uses multisample depth visibility and improved shading. Not semantic segmentation; windows, doors and occlusion remain imperfect. Device accuracy and performance require testing.

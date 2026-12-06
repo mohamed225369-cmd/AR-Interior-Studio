@@ -15,6 +15,8 @@ import com.interior.studio.update.UpdatePolicy
 import com.interior.studio.update.UpdateState
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.content.res.ColorStateList
+import android.graphics.drawable.RippleDrawable
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.opengl.GLSurfaceView
@@ -42,8 +44,19 @@ class MainActivity:Activity() {
     private lateinit var aim:TextView
     private lateinit var applyButton:Button
     private lateinit var progress:ProgressBar
-    private var guidesEnabled=true
-    private var selectedFinish="Default sage"
+    private var guidesEnabled=false
+    private var previewEnabled=false
+    private var selectedFinish="Sage"
+    private var currentFinish=SurfaceFinish(floatArrayOf(.55f,.70f,.59f))
+    private lateinit var paintTab:Button
+    private lateinit var furnitureTab:Button
+    private lateinit var toolPanel:LinearLayout
+    private lateinit var toolCaption:TextView
+    private lateinit var updateRow:LinearLayout
+    private lateinit var undoButton:Button
+    private lateinit var previewButton:Button
+    private var paintTools=true
+    private val swatches=LinkedHashMap<Button,Pair<String,Int>>()
     private lateinit var controls:LinearLayout
     private lateinit var retry:Button
     private lateinit var updater:AppUpdater
@@ -54,9 +67,12 @@ class MainActivity:Activity() {
     private var installRequested=false
     private var permissionRequested=false
     private var running=false
+    private var startedOnce=false
     private val worker=Executors.newSingleThreadExecutor()
-    private val dark=Color.rgb(20,32,30)
-    private val accent=Color.rgb(143,227,197)
+    private val dark=Color.rgb(21,29,28)
+    private val accent=Color.rgb(174,230,204)
+    private val muted=Color.rgb(170,185,180)
+    private val panelColor=Color.argb(237,21,29,28)
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,9 +95,17 @@ class MainActivity:Activity() {
         root.addView(surface,FrameLayout.LayoutParams(-1,-1))
         val top=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(10),dp(14),dp(10))
-            background=rounded(Color.argb(224,20,32,30),18)
+            background=rounded(panelColor,22)
         }
-        top.addView(TextView(this).apply { text="INTERIOR STUDIO  /  v"+BuildConfig.VERSION_NAME; textSize=13f; setTextColor(accent); typeface=Typeface.DEFAULT_BOLD })
+        val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        val brand=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply { text="Interior Studio"; textSize=17f; setTextColor(Color.WHITE); typeface=Typeface.DEFAULT_BOLD })
+            addView(TextView(this@MainActivity).apply { text="LIVE DESIGN  ·  v"+BuildConfig.VERSION_NAME; textSize=10f; setTextColor(muted); letterSpacing=.06f })
+        }
+        header.addView(brand,LinearLayout.LayoutParams(0,-2,1f))
+        header.addView(button("⋯") { showStudioMenu() }.apply { contentDescription="Studio menu"; textSize=23f; minWidth=dp(48) })
+        top.addView(header)
         val stageRow=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL; orientation=LinearLayout.HORIZONTAL }
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply {
             isIndeterminate=true; contentDescription="AR initialization or scanning in progress"
@@ -96,7 +120,7 @@ class MainActivity:Activity() {
         top.addView(telemetry)
         retry=button("Retry camera") { startAr() }.apply { visibility=View.GONE }
         top.addView(retry)
-        val updateRow=LinearLayout(this).apply {
+        updateRow=LinearLayout(this).apply {
             orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL
         }
         updateMessage=TextView(this).apply {
@@ -106,6 +130,7 @@ class MainActivity:Activity() {
         updateButton=button("Updates") { onUpdateClick() }
         updateRow.addView(updateButton)
         top.addView(updateRow)
+        updateRow.visibility=View.GONE
         updater=AppUpdater(this) { value -> runOnUiThread { if(!isDestroyed) showUpdate(value) } }
         root.addView(top,FrameLayout.LayoutParams(-1,-2,Gravity.TOP).apply { setMargins(dp(12),dp(12),dp(12),0) })
         aim=TextView(this).apply {
@@ -116,66 +141,39 @@ class MainActivity:Activity() {
         }
         root.addView(aim,FrameLayout.LayoutParams(dp(54),dp(54),Gravity.CENTER))
         controls=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(8),dp(10),dp(8))
-            background=rounded(Color.argb(238,20,32,30),20)
+            orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(8),dp(10),dp(10))
+            background=rounded(panelColor,24)
         }
+        val tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+        paintTab=button("Paint") { switchTools(true) }
+        furnitureTab=button("Furniture") { switchTools(false) }
+        for(tab in listOf(paintTab,furnitureTab)) {
+            tab.layoutParams=LinearLayout.LayoutParams(0,dp(48),1f).apply { setMargins(dp(3),dp(2),dp(3),dp(2)) }
+            tabs.addView(tab)
+        }
+        controls.addView(tabs)
+        toolCaption=TextView(this).apply { textSize=12f; setTextColor(muted); setPadding(dp(7),dp(6),dp(7),0); maxLines=1 }
+        controls.addView(toolCaption)
+        toolPanel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        controls.addView(toolPanel)
         val actionRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-        applyButton=button("Scanning…") { edit { applyAtAim() } }.apply {
-            isEnabled=false; alpha=.48f; setTextColor(dark); background=rounded(accent,12)
-            layoutParams=LinearLayout.LayoutParams(0,dp(44),1f).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
+        undoButton=button("Undo") { edit { undoPaint() } }.apply { isEnabled=false; alpha=.45f }
+        actionRow.addView(undoButton)
+        applyButton=button("Aim at a surface") { edit { applyAtAim() } }.apply {
+            isEnabled=false; alpha=.48f; setTextColor(dark); background=touchBackground(accent,16)
+            textSize=14f
+            layoutParams=LinearLayout.LayoutParams(0,dp(52),1f).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
         }
         actionRow.addView(applyButton)
-        actionRow.addView(button("Guides on") {
-            guidesEnabled=!guidesEnabled
-            val enabled=guidesEnabled
-            edit { setGuides(enabled) }
-            val guideButton=actionRow.getChildAt(1) as Button
-            guideButton.text=if(guidesEnabled) "Guides on" else "Guides off"
-        })
+        previewButton=button("Preview off") {
+            previewEnabled=!previewEnabled
+            val enabled=previewEnabled
+            previewButton.text=if(enabled) "Preview on" else "Preview off"
+            if(running) edit { setPreview(enabled) }
+        }
+        actionRow.addView(previewButton)
         controls.addView(actionRow)
-        label("01  /  SURFACE FINISH")
-        row {
-            swatch("Sage",floatArrayOf(.55f,.70f,.59f))
-            swatch("Sand",floatArrayOf(.84f,.71f,.54f))
-            swatch("White",floatArrayOf(.91f,.92f,.89f))
-            swatch("Blue",floatArrayOf(.35f,.53f,.76f))
-            swatch("Rose",floatArrayOf(.78f,.51f,.49f))
-            addView(button("Wood") { pickFinish("Wood",SurfaceFinish(floatArrayOf(.65f,.42f,.24f),Finish.WOOD)) })
-            addView(button("Tile") { pickFinish("Tile",SurfaceFinish(floatArrayOf(.76f,.77f,.72f),Finish.TILE)) })
-            addView(button("Erase") { changeMode { setMode(EditMode.ERASE_PAINT) } })
-        }
-        label("02  /  FURNITURE")
-        row {
-            for(kind in Furniture.entries) addView(button(kind.name.lowercase().replaceFirstChar { it.uppercase() }) { changeMode { choose(kind) } })
-            addView(button("Import OBJ") {
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    type="*/*"; addCategory(Intent.CATEGORY_OPENABLE)
-                },102)
-            })
-        }
-        row {
-            addView(button("Select") { changeMode { setMode(EditMode.SELECT) } })
-            addView(button("Next") { changeMode { next() } })
-            addView(button("Move") { changeMode { setMode(EditMode.MOVE) } })
-            addView(button("↶ 15°") { edit { rotate(-15f) } })
-            addView(button("↷ 15°") { edit { rotate(15f) } })
-            addView(button("− Size") { edit { scale(.9f) } })
-            addView(button("+ Size") { edit { scale(1.1f) } })
-            addView(button("Delete") { edit { delete() } })
-        }
-        row {
-            addView(button("Save image") { edit { requestSnapshot() } })
-            addView(button("Reset") {
-                AlertDialog.Builder(this@MainActivity).setTitle("Clear this scene?")
-                    .setMessage("All live edits and placed objects will be removed.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Clear") { _,_->edit { clear() } }.show()
-            })
-            addView(button("Help") {
-                AlertDialog.Builder(this@MainActivity).setTitle("How to use")
-                    .setMessage("Move slowly around a textured, well-lit room. Blue outlines = detected vertical surfaces; amber = upward surfaces (including tables). Aim the center marker at a surface. Green means ready: choose a finish, then Apply finish or tap the surface. Orange means the target is not ready for the current tool. Toggle Guides to hide outlines. Depth is optional and may still be warming up. There is no AI model download. Choose furniture and place it on a detected upward surface. Save image exports the edited camera view without guide outlines. Edits last for this AR session.")
-                    .setPositiveButton("OK",null).show()
-            })
-        }
+        renderToolPanel()
         root.addView(controls,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM).apply { setMargins(dp(8),0,dp(8),dp(10)) })
         root.setOnApplyWindowInsetsListener { v,insets ->
             @Suppress("DEPRECATION")
@@ -185,25 +183,130 @@ class MainActivity:Activity() {
         setContentView(root)
     }
     private fun rounded(color:Int,radius:Int)=GradientDrawable().apply { setColor(color); cornerRadius=dp(radius).toFloat() }
+    private fun touchBackground(color:Int,radius:Int,selected:Boolean=false)=RippleDrawable(
+        ColorStateList.valueOf(Color.argb(35,255,255,255)),
+        rounded(color,radius).apply { if(selected) setStroke(dp(2),Color.WHITE) },null)
     private fun button(title:String,action:()->Unit)=Button(this).apply {
-        text=title; textSize=12f; isAllCaps=false; minHeight=dp(42); minimumHeight=dp(42)
-        minWidth=0; minimumWidth=0; setPadding(dp(12),0,dp(12),0)
-        setTextColor(Color.WHITE); background=rounded(Color.rgb(45,63,58),12)
-        layoutParams=LinearLayout.LayoutParams(-2,dp(42)).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
+        text=title; textSize=12f; isAllCaps=false; minHeight=dp(48); minimumHeight=dp(48)
+        minWidth=0; minimumWidth=0; setPadding(dp(11),0,dp(11),0)
+        setTextColor(Color.WHITE); background=touchBackground(Color.rgb(44,57,54),14)
+        layoutParams=LinearLayout.LayoutParams(-2,dp(48)).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
         setOnClickListener { action() }
     }
-    private fun label(text:String) { controls.addView(TextView(this).apply {
-        this.text=text; textSize=10f; typeface=Typeface.DEFAULT_BOLD; setTextColor(accent); setPadding(dp(4),dp(4),0,0)
-    }) }
     private fun row(content:LinearLayout.()->Unit) {
         val strip=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; content() }
-        controls.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; addView(strip) })
+        toolPanel.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; addView(strip) })
+    }
+    private fun switchTools(paint:Boolean) {
+        if(paintTools==paint) return
+        paintTools=paint; renderToolPanel()
+        val style=currentFinish
+        if(running) changeMode { if(paint) setFinish(style) else setMode(EditMode.SELECT) }
+    }
+    private fun renderToolPanel() {
+        toolPanel.removeAllViews(); swatches.clear()
+        paintTab.background=touchBackground(if(paintTools) accent else Color.rgb(44,57,54),14)
+        furnitureTab.background=touchBackground(if(!paintTools) accent else Color.rgb(44,57,54),14)
+        paintTab.setTextColor(if(paintTools) dark else Color.WHITE)
+        furnitureTab.setTextColor(if(!paintTools) dark else Color.WHITE)
+        paintTab.isSelected=paintTools; furnitureTab.isSelected=!paintTools
+        undoButton.visibility=if(paintTools) View.VISIBLE else View.GONE
+        previewButton.visibility=if(paintTools) View.VISIBLE else View.GONE
+        if(paintTools) {
+            row {
+                swatch("Sage",floatArrayOf(.55f,.70f,.59f))
+                swatch("Sand",floatArrayOf(.84f,.71f,.54f))
+                swatch("White",floatArrayOf(.91f,.92f,.89f))
+                swatch("Blue",floatArrayOf(.35f,.53f,.76f))
+                swatch("Rose",floatArrayOf(.78f,.51f,.49f))
+                swatch("Charcoal",floatArrayOf(.25f,.28f,.28f))
+                addView(button("Custom +") { customColor() })
+            }
+            row {
+                addView(button("Wood") { pickFinish("Wood",SurfaceFinish(floatArrayOf(.65f,.42f,.24f),Finish.WOOD,currentFinish.opacity)) })
+                addView(button("Tile") { pickFinish("Tile",SurfaceFinish(floatArrayOf(.76f,.77f,.72f),Finish.TILE,currentFinish.opacity)) })
+                addView(button("Opacity") { opacityDialog() })
+                addView(button("Erase") { changeMode { setMode(EditMode.ERASE_PAINT) } })
+            }
+        } else {
+            row {
+                for(kind in Furniture.entries) addView(button(kind.name.lowercase().replaceFirstChar { it.uppercase() }) { changeMode { choose(kind) } })
+                addView(button("Import OBJ") {
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="*/*"; addCategory(Intent.CATEGORY_OPENABLE) },102)
+                })
+            }
+            row {
+                addView(button("Select") { changeMode { setMode(EditMode.SELECT) } })
+                addView(button("Next") { changeMode { next() } })
+                addView(button("Move") { changeMode { setMode(EditMode.MOVE) } })
+                addView(button("↶ 15°") { edit { rotate(-15f) } })
+                addView(button("↷ 15°") { edit { rotate(15f) } })
+                addView(button("− Size") { edit { scale(.9f) } })
+                addView(button("+ Size") { edit { scale(1.1f) } })
+                addView(button("Delete") { edit { delete() } })
+            }
+        }
+        refreshSwatches()
     }
     private fun LinearLayout.swatch(name:String,rgb:FloatArray) {
-        addView(button(name) { pickFinish(name,SurfaceFinish(rgb)) }.apply {
-            background=rounded(Color.rgb((rgb[0]*255).toInt(),(rgb[1]*255).toInt(),(rgb[2]*255).toInt()),12)
-            setTextColor(dark)
+        val color=Color.rgb((rgb[0]*255).toInt(),(rgb[1]*255).toInt(),(rgb[2]*255).toInt())
+        val chip=button(name) { pickFinish(name,SurfaceFinish(rgb,opacity=currentFinish.opacity)) }
+        swatches[chip]=name to color; addView(chip)
+    }
+    private fun refreshSwatches() {
+        for((chip,entry) in swatches) {
+            val selected=selectedFinish==entry.first
+            chip.background=touchBackground(entry.second,14,selected)
+            chip.setTextColor(if(Color.luminance(entry.second)>.36f) dark else Color.WHITE)
+            chip.isSelected=selected
+            chip.contentDescription=entry.first+if(selected) ", selected" else ""
+        }
+        toolCaption.text=if(paintTools) "FINISH  ·  "+selectedFinish+"  ·  "+(currentFinish.opacity*100).toInt()+"%" else "CHOOSE OR EDIT FURNITURE"
+    }
+    private fun customColor() {
+        val input=EditText(this).apply {
+            setSingleLine(); hint="#8FAF96"
+            setText(String.format(java.util.Locale.ROOT,"#%02X%02X%02X",(currentFinish.rgb[0]*255).toInt(),(currentFinish.rgb[1]*255).toInt(),(currentFinish.rgb[2]*255).toInt()))
+        }
+        val dialog=AlertDialog.Builder(this).setTitle("Custom paint color").setMessage("Enter a six-digit HEX color, for example #D9CDBD.")
+            .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Use color",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val hex=input.text.toString().trim().removePrefix("#")
+                if(!hex.matches(Regex("[0-9a-fA-F]{6}"))) { input.error="Use six hexadecimal digits"; return@setOnClickListener }
+                val c=Color.parseColor("#"+hex)
+                pickFinish("#"+hex.uppercase(java.util.Locale.ROOT),SurfaceFinish(floatArrayOf(Color.red(c)/255f,Color.green(c)/255f,Color.blue(c)/255f),opacity=currentFinish.opacity))
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+    private fun opacityDialog() {
+        val slider=SeekBar(this).apply { max=85; progress=(currentFinish.opacity*100).toInt()-15 }
+        val amount=TextView(this).apply { text=(slider.progress+15).toString()+"%"; textSize=16f; setPadding(dp(20),dp(6),dp(20),0) }
+        val layout=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(8),dp(16),0); addView(amount); addView(slider) }
+        slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean) { amount.text=(value+15).toString()+"%" }
+            override fun onStartTrackingTouch(bar:SeekBar?) {}
+            override fun onStopTrackingTouch(bar:SeekBar?) {}
         })
+        AlertDialog.Builder(this).setTitle("Finish opacity").setView(layout).setNegativeButton("Cancel",null)
+            .setPositiveButton("Apply") { _,_-> pickFinish(selectedFinish,currentFinish.copy(opacity=(slider.progress+15)/100f)) }.show()
+    }
+    private fun showStudioMenu() {
+        val actions=arrayOf("Save photo",if(guidesEnabled) "Hide scan outlines" else "Show scan outlines","Check for updates","Reset scene","How to use")
+        AlertDialog.Builder(this).setTitle("Studio").setItems(actions) { _,which ->
+            when(which) {
+                0 -> edit { requestSnapshot() }
+                1 -> { guidesEnabled=!guidesEnabled; val enabled=guidesEnabled; if(running) edit { setGuides(enabled) } }
+                2 -> { updateRow.visibility=View.VISIBLE; updateMessage.text=updater.state.message; onUpdateClick() }
+                3 -> AlertDialog.Builder(this).setTitle("Reset the scene?").setMessage("All live edits will be removed.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Reset") { _,_-> edit { clear() } }.show()
+                4 -> AlertDialog.Builder(this).setTitle("Design in three steps")
+                    .setMessage("Move slowly around room corners. Aim at a wall until the marker turns green. Select a color, optionally preview, then Apply. Undo reverses paint edits. Switch to Furniture to place objects. Depth is approximate and cannot reliably identify windows or doors.")
+                    .setPositiveButton("Got it",null).show()
+            }
+        }.show()
     }
     private fun changeMode(action:ArRenderer.()->Unit) {
         if(running) {
@@ -213,8 +316,8 @@ class MainActivity:Activity() {
         edit { action(); resetStatus() }
     }
     private fun pickFinish(name:String,finish:SurfaceFinish) {
-        selectedFinish=name
-        changeMode { setFinish(finish) }
+        selectedFinish=name; currentFinish=finish; refreshSwatches()
+        if(running) changeMode { setFinish(finish) }
     }
     private fun boot(title:String,detail:String,busy:Boolean) {
         phase.text=title; phase.setTextColor(if(busy) accent else Color.rgb(255,180,99))
@@ -227,8 +330,8 @@ class MainActivity:Activity() {
         phase.text=when(value.stage) {
             ScanStage.OPENING_CAMERA -> "Starting camera"
             ScanStage.TRACKING -> "Finding position"
-            ScanStage.SCANNING -> if(value.walls+value.upward==0) "Scanning room" else "Finding a valid target"
-            ScanStage.READY -> if(value.mode==EditMode.SELECT) "Tracking • object editing" else "Ready to edit"
+            ScanStage.SCANNING -> if(value.stabilizing) "Locking surface…" else if(value.walls+value.upward==0) "Scan the room" else "Aim at a surface"
+            ScanStage.READY -> if(value.mode==EditMode.SELECT) "Select furniture" else if(value.target==ScanTarget.WALL) "Wall locked" else "Surface locked"
             ScanStage.ERROR -> "AR error"
         }
         phase.setTextColor(if(value.canApply || value.stage==ScanStage.READY) accent else Color.rgb(255,196,92))
@@ -246,7 +349,8 @@ class MainActivity:Activity() {
         }
         telemetry.text="Walls "+value.walls+"  •  Upward "+value.upward+"  •  Depth "+depth+
             "  •  Objects "+value.objects
-        status.text=if(value.notice.isNotEmpty()) value.notice+" • "+value.detail else value.detail
+        status.text=if(value.notice.isNotEmpty()) value.notice else value.detail
+        undoButton.isEnabled=value.canUndo; undoButton.alpha=if(value.canUndo) 1f else .45f
         val showAim=value.stage==ScanStage.SCANNING || value.stage==ScanStage.READY || value.stage==ScanStage.TRACKING
         aim.visibility=if(showAim && value.mode!=EditMode.SELECT) View.VISIBLE else View.INVISIBLE
         aim.setTextColor(if(value.canApply) accent else Color.rgb(255,196,92))
@@ -256,9 +360,10 @@ class MainActivity:Activity() {
         applyButton.text=when {
             value.stage==ScanStage.ERROR -> "Not ready"
             value.mode==EditMode.SELECT -> "Select object"
-            value.canApply && value.mode==EditMode.PAINT -> "Apply "+selectedFinish+" • "+if(value.target==ScanTarget.WALL) "Wall" else "Surface"
+            value.canApply && value.mode==EditMode.PAINT -> "Apply "+selectedFinish
+            value.stabilizing -> "Hold steady…"
             value.canApply -> value.actionLabel
-            else -> if(value.target==ScanTarget.WALL) "Wall detected • aim / choose tool" else if(value.target==ScanTarget.UPWARD) "Surface detected • not ready" else "Aim at a surface"
+            else -> "Aim at a surface"
         }
     }
     private fun edit(action:ArRenderer.()->Unit) {
@@ -305,7 +410,12 @@ class MainActivity:Activity() {
             s.resume(); renderer.session=s
             running=true; retry.visibility=View.GONE
             val enabled=guidesEnabled
-            surface.queueEvent { renderer.resetStatus(); renderer.setGuides(enabled) }
+            val livePreview=previewEnabled
+            val style=currentFinish
+            val paint=paintTools
+            val initialize=!startedOnce
+            startedOnce=true
+            surface.queueEvent { renderer.resetStatus(); renderer.setGuides(enabled); renderer.setPreview(livePreview); if(initialize) { if(paint) renderer.setFinish(style) else renderer.setMode(EditMode.SELECT) } }
             surface.onResume()
         } catch(e:Exception) { fail("AR unavailable: "+e.javaClass.simpleName+". Check device support and Google Play Services for AR.") }
     }
@@ -323,6 +433,8 @@ class MainActivity:Activity() {
         updater.check()
     }
     private fun showUpdate(value:UpdateState) {
+        if(updateRow.visibility==View.VISIBLE && value.phase in setOf(UpdatePhase.CURRENT,UpdatePhase.NO_RELEASE)) Toast.makeText(this,value.message,Toast.LENGTH_SHORT).show()
+        updateRow.visibility=if(value.phase in setOf(UpdatePhase.AVAILABLE,UpdatePhase.DOWNLOADING,UpdatePhase.INSTALL,UpdatePhase.MIGRATE,UpdatePhase.ERROR) || (updateRow.visibility==View.VISIBLE && value.phase==UpdatePhase.CHECKING)) View.VISIBLE else View.GONE
         updateMessage.text=value.message
         updateButton.isEnabled=value.phase!=UpdatePhase.CHECKING && value.phase!=UpdatePhase.DOWNLOADING
         updateButton.alpha=if(updateButton.isEnabled) 1f else .55f
@@ -411,6 +523,7 @@ class MainActivity:Activity() {
                 } ?: error("Could not open file")
                 val mesh=ObjParser.parse(raw)
                 runOnUiThread { if(!isDestroyed) {
+                    if(paintTools) switchTools(false)
                     changeMode { chooseMesh(mesh) }
                     Toast.makeText(this,"OBJ loaded. Tap the floor to place.",Toast.LENGTH_LONG).show()
                 } }

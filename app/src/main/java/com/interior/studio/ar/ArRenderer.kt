@@ -1,11 +1,14 @@
 package com.interior.studio.ar
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.google.ar.core.Anchor
 import com.google.ar.core.Frame
+import com.google.ar.core.Coordinates2d
+import com.google.ar.core.Pose
 import com.google.ar.core.HitResult
 import com.google.ar.core.LightEstimate
 import com.google.ar.core.Plane
@@ -24,6 +27,8 @@ import com.interior.studio.core.ScanStage
 import com.interior.studio.core.ScanTarget
 import com.interior.studio.core.DepthStatus
 import com.interior.studio.core.ScanRules
+import com.interior.studio.core.TargetAccuracy
+import com.interior.studio.core.TargetHold
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
@@ -59,7 +64,16 @@ class ArRenderer(
     private var capture=false
     private var lastStatus:ScanStatus?=null
     private var aimRequested=false
-    private var guides=true
+    private var guides=false
+    private var preview=false
+    private val hold=TargetHold<Plane>()
+    private var readyPlane:Plane?=null
+    private val samplePoint=FloatArray(2)
+    private val sampleUv=FloatArray(2)
+    private val worldPoint=FloatArray(4)
+    private val cameraPoint=FloatArray(4)
+    private data class PaintEdit(val plane:Plane,val previous:SurfaceFinish?)
+    private val history=ArrayDeque<PaintEdit>()
     private var gpuReady=false
     private var gpuError=""
     private var notice=""
@@ -67,7 +81,22 @@ class ArRenderer(
     fun tap(x:Float,y:Float) { pendingTap.set(x to y) }
     fun applyAtAim() { aimRequested=true }
     fun setGuides(enabled:Boolean) { guides=enabled }
-    fun resetStatus() { lastStatus=null; pendingTap.set(null); aimRequested=false }
+    fun setPreview(enabled:Boolean) { preview=enabled }
+    fun resetStatus() { lastStatus=null; pendingTap.set(null); aimRequested=false; readyPlane=null; hold.reset() }
+    fun undoPaint() {
+        while(history.isNotEmpty()) {
+            val change=history.removeLast()
+            val plane=root(change.plane)
+            if(plane.trackingState==TrackingState.STOPPED) continue
+            if(change.previous==null) paints.remove(plane) else paints[plane]=change.previous
+            notify("Last finish undone"); return
+        }
+        notify("No finish to undo")
+    }
+    private fun remember(plane:Plane) {
+        if(history.size>=40) history.removeFirst()
+        history.addLast(PaintEdit(plane,paints[plane]))
+    }
     fun setFinish(value:SurfaceFinish) { finish=value; mode=EditMode.PAINT; notice="" }
     fun choose(kind:Furniture) { chosen=catalog.getValue(kind); mode=EditMode.PLACE; notice="" }
     fun chooseMesh(mesh:Mesh) { chosen=mesh; mode=EditMode.PLACE; notice="" }
@@ -89,7 +118,7 @@ class ArRenderer(
     }
     fun clear() {
         objects.forEach { it.anchor.detach() }; objects.clear(); paints.clear()
-        selected=null; pendingTap.set(null); aimRequested=false; trimMeshes(); notify("Scene cleared")
+        selected=null; history.clear(); resetStatus(); trimMeshes(); notify("Scene cleared")
     }
     fun requestSnapshot() { capture=true }
     private fun trimMeshes() { gpu.retainMeshes(objects.map { it.mesh }+chosen+catalog.values) }
@@ -107,7 +136,7 @@ class ArRenderer(
         else -> "Move slowly side to side and point at room corners."
     }
     override fun onSurfaceCreated(gl:GL10?,config:EGLConfig?) {
-        gpuReady=false; gpuError=""; bound=null; geometryDirty=true; lastStatus=null
+        gpuReady=false; gpuError=""; bound=null; geometryDirty=true; resetStatus()
         try { gpu.init(); gpuReady=true } catch(e:RuntimeException) {
             gpuError="Graphics initialization failed: "+(e.message?.take(140) ?: e.javaClass.simpleName)
         }
@@ -136,7 +165,7 @@ class ArRenderer(
         gpu.updateCoordinates(frame); gpu.drawBackground()
         val camera=frame.camera
         if(camera.trackingState!=TrackingState.TRACKING) {
-            pendingTap.set(null); aimRequested=false
+            pendingTap.set(null); aimRequested=false; hold.reset(); readyPlane=null
             report(ScanStatus(ScanStage.TRACKING,trackingHint(camera.trackingFailureReason.name),mode,
                 objects=objects.size,depth=if(depthEnabled) DepthStatus.WARMING_UP else DepthStatus.NOT_SUPPORTED))
             return
@@ -149,22 +178,42 @@ class ArRenderer(
             try { gpu.uploadDepth(image) } finally { image.close() }
         } catch(_:NotYetAvailableException) { /* Normal during initialization. */ }
         reconcilePlanes()
-        pendingTap.getAndSet(null)?.let { handleTap(frame,it.first,it.second) }
+        val center=planeHit(frame,width/2f,height/2f,false)
+        val targetPlane=(center?.trackable as? Plane)?.let { root(it) }
+        val target=targetKind(targetPlane)
+        val stable=hold.observe(targetPlane,SystemClock.elapsedRealtime())
+        val previousReady=readyPlane
+        readyPlane=if(stable) targetPlane else null
+        pendingTap.getAndSet(null)?.let {
+            if(mode==EditMode.SELECT) handleTap(frame,it.first,it.second)
+            else {
+                val tapped=planeHit(frame,it.first,it.second,false)
+                val tappedPlane=(tapped?.trackable as? Plane)?.let { p -> root(p) }
+                if(stable && tappedPlane!=null && tappedPlane==targetPlane &&
+                    ScanRules.canApply(mode,target,tappedPlane in paints,selected!=null,objects.size,paints.size)) {
+                    handleTap(frame,it.first,it.second,tapped)
+                } else notify("Aim at the surface until the center target turns green")
+            }
+        }
         if(aimRequested) {
             aimRequested=false
-            val aimedPlane=(planeHit(frame,width/2f,height/2f,false)?.trackable as? Plane)?.let { root(it) }
-            val aimedTarget=targetKind(aimedPlane)
-            if(ScanRules.canApply(mode,aimedTarget,aimedPlane!=null && aimedPlane in paints,
+            if(stable && previousReady!=null && previousReady==targetPlane &&
+                ScanRules.canApply(mode,target,targetPlane!=null && targetPlane in paints,
                     selected!=null,objects.size,paints.size)) {
-                handleTap(frame,width/2f,height/2f)
-            } else notify("Target changed; aim at a ready surface")
+                handleTap(frame,width/2f,height/2f,center)
+            } else notify("Hold the target steady until it turns green")
         }
         val estimate=frame.lightEstimate
         val light=if(estimate.state==LightEstimate.State.VALID) estimate.pixelIntensity else 1f
         gpu.beginScene(view,projection,light)
-        for((plane,style) in paints) if(plane.trackingState==TrackingState.TRACKING) {
+        val previewPlane=if(!capture && preview && stable && mode==EditMode.PAINT && (targetPlane!=null && (targetPlane in paints || paints.size<TransformLimits.MAX_PAINTS))) targetPlane else null
+        for((plane,style) in paints) if(plane.trackingState==TrackingState.TRACKING && plane!=previewPlane) {
             plane.centerPose.toMatrix(model,0)
             gpu.paint(view,model,plane.polygon,style)
+        }
+        if(previewPlane!=null) {
+            previewPlane.centerPose.toMatrix(model,0)
+            gpu.paint(view,model,previewPlane.polygon,finish)
         }
         for(item in objects) if(item.anchor.trackingState==TrackingState.TRACKING) {
             matrix(item,model); gpu.objectMesh(view,model,item.mesh,item===selected)
@@ -176,15 +225,16 @@ class ArRenderer(
         }
         val wallCount=planes.count { it.type==Plane.Type.VERTICAL }
         val upCount=planes.size-wallCount
-        val hit=planeHit(frame,width/2f,height/2f,false)
-        val targetPlane=(hit?.trackable as? Plane)?.let { root(it) }
-        val target=targetKind(targetPlane)
         val painted=targetPlane!=null && targetPlane in paints
-        val ready=ScanRules.canApply(mode,target,painted,selected!=null,objects.size,paints.size)
+        val eligible=ScanRules.canApply(mode,target,painted,selected!=null,objects.size,paints.size)
+        val ready=stable && eligible
         val stage=if(ready || mode==EditMode.SELECT) ScanStage.READY else ScanStage.SCANNING
         val depth=if(gpu.hasDepth) DepthStatus.ACTIVE else if(depthEnabled) DepthStatus.WARMING_UP else DepthStatus.NOT_SUPPORTED
-        val detail=ScanRules.guidance(mode,target,ready,selected!=null,painted,objects.size,paints.size)
-        report(ScanStatus(stage,detail,mode,wallCount,upCount,objects.size,depth,target,painted,ready,currentNotice()))
+        val stabilizing=eligible && !stable
+        val detail=if(stabilizing) "Hold steady to lock the surface" else
+            ScanRules.guidance(mode,target,ready,selected!=null,painted,objects.size,paints.size)
+        report(ScanStatus(stage,detail,mode,wallCount,upCount,objects.size,depth,target,painted,ready,currentNotice(),
+            stabilizing,history.isNotEmpty(),selected!=null,((center?.distance ?: 0f)*10).toInt()*10))
         // Save only the edited camera scene, not the diagnostic outlines.
         if(capture) { capture=false; takeSnapshot() }
         if(guides) {
@@ -193,10 +243,10 @@ class ArRenderer(
                 val color=if(plane.type==Plane.Type.VERTICAL) WALL_GUIDE else UPWARD_GUIDE
                 gpu.guide(view,model,plane.polygon,color,false)
             }
-            if(targetPlane!=null && target!=ScanTarget.NONE && mode!=EditMode.SELECT) {
-                targetPlane.centerPose.toMatrix(model,0)
-                gpu.guide(view,model,targetPlane.polygon,if(ready) READY_GUIDE else WAIT_GUIDE,true)
-            }
+        }
+        if(targetPlane!=null && mode!=EditMode.SELECT && (guides || !ready || (!painted && previewPlane==null && mode==EditMode.PAINT) || mode!=EditMode.PAINT)) {
+            targetPlane.centerPose.toMatrix(model,0)
+            gpu.guide(view,model,targetPlane.polygon,if(ready) READY_GUIDE else WAIT_GUIDE,true)
         }
     }
     companion object {
@@ -227,38 +277,60 @@ class ArRenderer(
             if(selected in stopped) selected=null; trimMeshes()
         }
     }
-    private fun planeHit(frame:Frame,x:Float,y:Float,floorOnly:Boolean):HitResult? =
-        frame.hitTest(x,y).firstOrNull { hit ->
-            val p=hit.trackable as? Plane
-            p!=null && p.trackingState==TrackingState.TRACKING && p.polygon.remaining()>=6 && p.isPoseInPolygon(hit.hitPose) &&
-                (p.type==Plane.Type.HORIZONTAL_UPWARD_FACING || (!floorOnly && p.type==Plane.Type.VERTICAL))
+    private fun planeHit(frame:Frame,x:Float,y:Float,floorOnly:Boolean):HitResult? {
+        val camera=frame.camera.pose
+        // Use the nearest plane; do not skip foreground planes to select behind them.
+        val hit=frame.hitTest(x,y).firstOrNull { h ->
+            val p=h.trackable as? Plane
+            p!=null && p.trackingState==TrackingState.TRACKING && p.isPoseInPolygon(h.hitPose) &&
+                p.polygon.remaining()>=6
+        } ?: return null
+        val p=root(hit.trackable as Plane)
+        if(p.trackingState!=TrackingState.TRACKING || !p.isPoseInPolygon(hit.hitPose)) return null
+        if(p.type!=Plane.Type.VERTICAL && p.type!=Plane.Type.HORIZONTAL_UPWARD_FACING) return null
+        if(floorOnly && p.type!=Plane.Type.HORIZONTAL_UPWARD_FACING) return null
+        val poly=p.polygon.duplicate()
+        val coords=FloatArray(poly.remaining()); poly.get(coords)
+        val normal=p.centerPose.getTransformedAxis(1,1f)
+        val front=(camera.tx()-hit.hitPose.tx())*normal[0]+(camera.ty()-hit.hitPose.ty())*normal[1]+
+            (camera.tz()-hit.hitPose.tz())*normal[2]>.025f
+        if(!TargetAccuracy.eligible(TargetAccuracy.polygonArea(coords),hit.distance,front)) return null
+        if(gpu.hasDepth) {
+            samplePoint[0]=x; samplePoint[1]=y
+            frame.transformCoordinates2d(Coordinates2d.VIEW,samplePoint,Coordinates2d.TEXTURE_NORMALIZED,sampleUv)
+            worldPoint[0]=hit.hitPose.tx(); worldPoint[1]=hit.hitPose.ty(); worldPoint[2]=hit.hitPose.tz(); worldPoint[3]=1f
+            Matrix.multiplyMV(cameraPoint,0,view,0,worldPoint,0)
+            if(!TargetAccuracy.depthMatches(-cameraPoint[2],gpu.depthAt(sampleUv[0],sampleUv[1]))) return null
         }
-    private fun handleTap(frame:Frame,x:Float,y:Float) {
+        return hit
+    }
+    private fun handleTap(frame:Frame,x:Float,y:Float,validatedHit:HitResult?=null) {
         when(mode) {
             EditMode.PAINT,EditMode.ERASE_PAINT -> {
-                val hit=planeHit(frame,x,y,false) ?: run { notify("No tracked surface here; scan more"); return }
+                val hit=validatedHit ?: planeHit(frame,x,y,false) ?: run { notify("No reliable surface here; scan more"); return }
                 val p=root(hit.trackable as Plane)
                 if(mode==EditMode.ERASE_PAINT) {
-                    if(paints.remove(p)!=null) notify("Finish removed") else notify("No finish to erase here")
+                    if(p in paints) { remember(p); paints.remove(p); notify("Finish removed") }
+                    else notify("No finish to erase here")
                     return
                 }
                 if(paints.size>=TransformLimits.MAX_PAINTS && p !in paints) { notify("Surface limit reached"); return }
-                paints[p]=finish; notify("Finish applied")
+                remember(p); paints[p]=finish; notify("Finish applied")
             }
             EditMode.PLACE -> {
                 if(objects.size>=TransformLimits.MAX_OBJECTS) { notify("Object limit reached"); return }
-                val hit=planeHit(frame,x,y,true) ?: run { notify("Scan and tap an upward-facing surface"); return }
+                val hit=(validatedHit ?: planeHit(frame,x,y,true))?.takeIf { (it.trackable as? Plane)?.type==Plane.Type.HORIZONTAL_UPWARD_FACING } ?: run { notify("Scan and tap an upward-facing surface"); return }
                 try {
-                    val item=Placed(hit.createAnchor(),chosen); objects.add(item); selected=item
+                    val item=Placed(hit.trackable.createAnchor(Pose.makeTranslation(hit.hitPose.tx(),hit.hitPose.ty(),hit.hitPose.tz())),chosen); objects.add(item); selected=item
                     mode=EditMode.SELECT; notify("Placed. Select Move to reposition.")
                 } catch(e:RuntimeException) { notify("Could not anchor; try again") }
             }
             EditMode.SELECT -> select(x,y)
             EditMode.MOVE -> {
                 val item=selected ?: run { notify("Select an object first"); return }
-                val hit=planeHit(frame,x,y,true) ?: run { notify("Tap a detected floor"); return }
+                val hit=(validatedHit ?: planeHit(frame,x,y,true))?.takeIf { (it.trackable as? Plane)?.type==Plane.Type.HORIZONTAL_UPWARD_FACING } ?: run { notify("Tap a detected floor"); return }
                 try {
-                    val newAnchor=hit.createAnchor(); item.anchor.detach(); item.anchor=newAnchor; mode=EditMode.SELECT
+                    val newAnchor=hit.trackable.createAnchor(Pose.makeTranslation(hit.hitPose.tx(),hit.hitPose.ty(),hit.hitPose.tz())); item.anchor.detach(); item.anchor=newAnchor; mode=EditMode.SELECT
                 } catch(e:RuntimeException) { notify("Could not move; try again") }
             }
         }

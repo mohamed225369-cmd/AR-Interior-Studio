@@ -15,7 +15,11 @@ data class ScanStatus(
     val target: ScanTarget = ScanTarget.NONE,
     val targetPainted: Boolean = false,
     val actionReady: Boolean = false,
-    val notice: String = ""
+    val notice: String = "",
+    val stabilizing:Boolean=false,
+    val canUndo:Boolean=false,
+    val hasSelection:Boolean=false,
+    val targetDistanceCm:Int=0
 ) {
     val canApply: Boolean get() = stage == ScanStage.READY && actionReady && target != ScanTarget.NONE
     val scanning: Boolean get() = stage == ScanStage.OPENING_CAMERA ||
