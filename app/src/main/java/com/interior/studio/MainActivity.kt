@@ -550,7 +550,7 @@ class MainActivity:Activity() {
                 4 -> dialog().setTitle("Reset the scene?").setMessage("All live edits will be removed.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Reset") { _,_-> edit { clear() } }.show()
                 5 -> dialog().setTitle("Design your room")
-                    .setMessage("Move slowly around room corners. Aim until the center marker turns green. Choose a color or material and Apply. Preview is temporary. Undo reverses paint edits. Use Furniture to place objects. AI and depth help exclude objects, but may make mistakes. Switch AI precision off for geometry-only editing.")
+                    .setMessage("Move slowly around room corners. Aim until the center marker turns green. Choose a color or material and Apply. Preview is temporary. Undo reverses paint edits. Use Furniture to place objects. AI refines the edges when a recent mask is available. Surface mode uses ARCore and depth (when available) without waiting for AI; its edges may be less precise. Switch AI precision off to use surface mode only.")
                     .setPositiveButton("Got it",null).show()
                 6 -> {
                     aiEnabled=!aiEnabled
@@ -576,7 +576,7 @@ class MainActivity:Activity() {
         bootState=BootState(title,detail,busy); lastScan=null
         phase.text=title; phase.setTextColor(if(busy) accent else palette.warning)
         status.text=detail; telemetry.text="Walls —  •  Surfaces —  •  Depth —"
-        aiText.text=if(aiEnabled) "AI loading bundled model…" else "AI off · geometry only"
+        aiText.text=if(aiEnabled) "Surface mode · AI starting" else "AI off · geometry only"
         progress.visibility=if(busy) View.VISIBLE else View.GONE
         aim.visibility=View.INVISIBLE
         applyButton.text="Not ready"; applyButton.isEnabled=false; applyButton.alpha=.48f
@@ -592,7 +592,8 @@ class MainActivity:Activity() {
             ScanStage.ERROR -> "AR error"
         }
         phase.setTextColor(if(value.canApply || value.stage==ScanStage.READY) accent else palette.warning)
-        progress.visibility=if(value.scanning) View.VISIBLE else View.GONE
+        // Scanning is a live editing state, not a loading operation.
+        progress.visibility=if(value.stage==ScanStage.OPENING_CAMERA) View.VISIBLE else View.GONE
         val targetText=when(value.target) {
             ScanTarget.WALL -> "Wall-like surface"
             ScanTarget.UPWARD -> "Floor / upward surface"

@@ -7,7 +7,14 @@ object SemanticRules {
     const val WALL=1
     const val FLOOR=4
     const val CLASSES=151
-    const val MAX_AGE_MS=1200L
+    // Freshness starts when inference completes, but bound total capture age and pose drift.
+    const val MAX_RESULT_AGE_MS=1800L
+    const val MAX_CAPTURE_AGE_MS=8000L
+    const val MAX_TRANSLATION_M=.18f
+    const val MIN_QUAT_DOT=.9914f
+    fun inferenceInterval(lastInferenceMs:Long):Long =
+        (lastInferenceMs.coerceIn(0L,6000L)/3L).coerceIn(350L,2000L)
+    fun acceptsTarget(hasMask:Boolean,maskMatches:Boolean):Boolean = !hasMask || maskMatches
     fun requiredClass(target:ScanTarget):Int = when(target) {
         ScanTarget.WALL -> WALL
         ScanTarget.UPWARD -> FLOOR
@@ -19,9 +26,10 @@ object SemanticRules {
         19 -> "curtain"; 20 -> "chair"; 23 -> "painting"; 24 -> "sofa"
         28 -> "mirror"; 29 -> "rug"; 0 -> "unknown"; else -> "other object"
     }
-    fun usable(ageMs:Long,translationSq:Float,quatDot:Float):Boolean =
-        ageMs in 0..MAX_AGE_MS && translationSq.isFinite() && translationSq<=.12f*.12f &&
-            quatDot.isFinite() && abs(quatDot)>=.9945f
+    fun usable(captureAgeMs:Long,resultAgeMs:Long,translationSq:Float,quatDot:Float):Boolean =
+        captureAgeMs in 0..MAX_CAPTURE_AGE_MS && resultAgeMs in 0..MAX_RESULT_AGE_MS &&
+            resultAgeMs<=captureAgeMs && translationSq.isFinite() && translationSq in 0f..(MAX_TRANSLATION_M*MAX_TRANSLATION_M) &&
+            quatDot.isFinite() && abs(quatDot) in MIN_QUAT_DOT..1.001f
     fun majority(labels:ByteArray,width:Int,height:Int,u:Float,v:Float,required:Int):Boolean {
         if(required!=WALL && required!=FLOOR) return false
         if(width<1 || height<1 || labels.size!=width*height || !u.isFinite() || !v.isFinite() ||

@@ -43,3 +43,6 @@ Uses the published DeepLabV3 MobileNetV2 ADE20K TFLite variant v2 with LiteRT 1.
 
 ### v0.6.0 Atelier interface
 Matte light/dark palettes, system appearance option, live theme changes without replacing AR renderer, three tool tabs, inline opacity, curated color samples and real wood/tile material previews, collapsible sheet and camera-first controls. AI model and paint engine are unchanged from v0.5.0. See [design rationale](docs/ATELIER-DESIGN.md). Physical device review remains necessary.
+
+### v0.6.1 responsiveness hotfix
+Surface editing no longer waits indefinitely for AI. Geometry and available depth work during model initialization/refresh/failure, and the UI identifies surface mode. A valid semantic mask still rejects mismatched targets and refines rendering; fallback can be less precise around doors and furniture. Mask lifetime accounts for inference completion, bounded total age and pose drift. Adaptive inference cadence, throttled UI reports and no spinner during ordinary scanning. The validated model file and tensor contract are unchanged; graph/output memory optimization is not included. Phone performance and visual accuracy still require verification.

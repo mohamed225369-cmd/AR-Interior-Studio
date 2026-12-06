@@ -51,6 +51,8 @@ class ArRenderer(
     private val segmenter=IndoorSegmenter(context)
     private var aiEnabled=true
     private var wasTracking=false
+    private var trackingLostSince=0L
+    private var lastReportedAt=-1000L
     private var width=1; private var height=1
     private var displayRotation=-1
     private var geometryDirty=true
@@ -91,7 +93,7 @@ class ArRenderer(
     fun setAi(enabled:Boolean) {
         if(aiEnabled!=enabled) { aiEnabled=enabled; segmenter.invalidate(); resetStatus() }
     }
-    fun resetTracking() { segmenter.invalidate(); wasTracking=false; resetStatus() }
+    fun resetTracking() { segmenter.invalidate(); wasTracking=false; trackingLostSince=0L; resetStatus() }
     fun close() { segmenter.close() }
     fun resetStatus() { lastStatus=null; pendingTap.set(null); aimRequested=false; readyPlane=null; hold.reset() }
     fun undoPaint() {
@@ -135,7 +137,11 @@ class ArRenderer(
     private fun trimMeshes() { gpu.retainMeshes(objects.map { it.mesh }+chosen+catalog.values) }
     private fun notify(message:String) { notice=message; noticeUntil=System.currentTimeMillis()+2500L }
     private fun report(value:ScanStatus) {
-        if(value!=lastStatus) { lastStatus=value; status(value) }
+        if(value==lastStatus) return
+        val now=SystemClock.elapsedRealtime()
+        // Prevent a flood of main-thread layout/status updates from camera-frame noise.
+        if(lastStatus!=null && value.stage!=ScanStage.ERROR && now-lastReportedAt<180L) return
+        lastStatus=value; lastReportedAt=now; status(value)
     }
     private fun currentNotice():String = if(System.currentTimeMillis()<noticeUntil) notice else ""
     private fun trackingHint(reason:String):String = when(reason) {
@@ -176,7 +182,11 @@ class ArRenderer(
         gpu.updateCoordinates(frame); gpu.drawBackground()
         val camera=frame.camera
         if(camera.trackingState!=TrackingState.TRACKING) {
-            if(wasTracking) resetTracking()
+            val now=SystemClock.elapsedRealtime()
+            if(wasTracking) {
+                if(trackingLostSince==0L) trackingLostSince=now
+                if(now-trackingLostSince>=700L) resetTracking()
+            }
             pendingTap.set(null); aimRequested=false; hold.reset(); readyPlane=null
             report(ScanStatus(ScanStage.TRACKING,trackingHint(camera.trackingFailureReason.name),mode,
                 objects=objects.size,depth=if(depthEnabled) DepthStatus.WARMING_UP else DepthStatus.NOT_SUPPORTED,
@@ -185,10 +195,13 @@ class ArRenderer(
         }
         camera.getViewMatrix(view,0); camera.getProjectionMatrix(projection,0,.05f,50f)
         Matrix.multiplyMM(vp,0,projection,0,view,0)
-        wasTracking=true
+        wasTracking=true; trackingLostSince=0L
         val semantic=if(aiEnabled) segmenter.current(camera.pose) else null
-        if(aiEnabled) segmenter.offer(frame,vp,width,height,camera.pose)
-        gpu.setSemantic(semantic,aiEnabled)
+        // Do not spend CPU on wall segmentation in furniture-only scenes.
+        if(aiEnabled && (mode==EditMode.PAINT || paints.isNotEmpty())) segmenter.offer(frame,vp,width,height,camera.pose)
+        // Never hide the entire paint layer while inference refreshes or is unavailable.
+        // Geometry/depth remain active; a fresh, pose-compatible mask refines the edges.
+        gpu.setSemantic(semantic,semantic!=null)
         gpu.noDepth()
         if(depthEnabled) try {
             val image=frame.acquireDepthImage16Bits()
@@ -199,9 +212,9 @@ class ArRenderer(
         val targetPlane=(center?.trackable as? Plane)?.let { root(it) }
         val target=targetKind(targetPlane)
         val aiAccept=semanticAllows(center,target,semantic)
-        val stable=hold.observe(if(aiAccept) targetPlane else null,SystemClock.elapsedRealtime())
+        val stable=hold.observe(targetPlane,SystemClock.elapsedRealtime())
         val previousReady=readyPlane
-        readyPlane=if(stable) targetPlane else null
+        readyPlane=if(stable && aiAccept) targetPlane else null
         pendingTap.getAndSet(null)?.let {
             if(mode==EditMode.SELECT) handleTap(frame,it.first,it.second)
             else {
@@ -215,7 +228,7 @@ class ArRenderer(
         }
         if(aimRequested) {
             aimRequested=false
-            if(stable && previousReady!=null && previousReady==targetPlane &&
+            if(stable && aiAccept && previousReady!=null && previousReady==targetPlane &&
                 ScanRules.canApply(mode,target,targetPlane!=null && targetPlane in paints,
                     selected!=null,objects.size,paints.size)) {
                 handleTap(frame,width/2f,height/2f,center)
@@ -224,7 +237,7 @@ class ArRenderer(
         val estimate=frame.lightEstimate
         val light=if(estimate.state==LightEstimate.State.VALID) estimate.pixelIntensity else 1f
         gpu.beginScene(view,projection,light)
-        val previewPlane=if(!capture && preview && stable && mode==EditMode.PAINT && (targetPlane!=null && (targetPlane in paints || paints.size<TransformLimits.MAX_PAINTS))) targetPlane else null
+        val previewPlane=if(!capture && preview && stable && aiAccept && mode==EditMode.PAINT && (targetPlane!=null && (targetPlane in paints || paints.size<TransformLimits.MAX_PAINTS))) targetPlane else null
         for((plane,style) in paints) if(plane.trackingState==TrackingState.TRACKING && plane!=previewPlane) {
             plane.centerPose.toMatrix(model,0)
             gpu.paint(view,model,plane.polygon,style,SemanticRules.requiredClass(targetKind(plane)))
@@ -245,23 +258,18 @@ class ArRenderer(
         val upCount=planes.size-wallCount
         val painted=targetPlane!=null && targetPlane in paints
         val eligible=ScanRules.canApply(mode,target,painted,selected!=null,objects.size,paints.size)
-        val ready=stable && eligible
+        val ready=stable && eligible && aiAccept
         val stage=if(ready || mode==EditMode.SELECT) ScanStage.READY else ScanStage.SCANNING
         val depth=if(gpu.hasDepth) DepthStatus.ACTIVE else if(depthEnabled) DepthStatus.WARMING_UP else DepthStatus.NOT_SUPPORTED
         val stabilizing=eligible && aiAccept && !stable
-        val detail=if(aiEnabled && mode==EditMode.PAINT && semantic==null) "Hold still for AI wall/floor analysis; paint paused"
-        else if(aiEnabled && mode==EditMode.PAINT && center!=null && !aiAccept) "AI rejected target: aim at a clear wall or floor, not an object"
+        val detail=if(aiEnabled && mode==EditMode.PAINT && center!=null && !aiAccept) "AI sees another object here. Aim at a clear wall/floor or turn AI precision off."
         else if(stabilizing) "Hold steady to lock the surface" else
             ScanRules.guidance(mode,target,ready,selected!=null,painted,objects.size,paints.size)
         report(ScanStatus(stage,detail,mode,wallCount,upCount,objects.size,depth,target,painted,ready,currentNotice(),
             stabilizing,history.isNotEmpty(),selected!=null,((center?.distance ?: 0f)*10).toInt()*10,
             if(aiEnabled) segmenter.status(semantic) else "AI off · geometry only"))
         // Save only the edited camera scene, not the diagnostic outlines.
-        if(capture) {
-            capture=false
-            if(aiEnabled && semantic==null && paints.isNotEmpty()) notify("Wait for AI before saving the painted scene")
-            else takeSnapshot()
-        }
+        if(capture) { capture=false; takeSnapshot() }
         if(guides) {
             for(plane in planes) {
                 plane.centerPose.toMatrix(model,0)
@@ -283,7 +291,8 @@ class ArRenderer(
     private fun semanticAllows(hit:HitResult?,target:ScanTarget,mask:IndoorMask?):Boolean {
         if(!aiEnabled || mode!=EditMode.PAINT) return true
         val pose=hit?.hitPose ?: return false
-        return mask?.allows(pose.tx(),pose.ty(),pose.tz(),SemanticRules.requiredClass(target))==true
+        return SemanticRules.acceptsTarget(mask!=null,
+            mask?.allows(pose.tx(),pose.ty(),pose.tz(),SemanticRules.requiredClass(target))==true)
     }
     private fun targetKind(plane:Plane?):ScanTarget = when(plane?.type) {
         Plane.Type.VERTICAL -> ScanTarget.WALL

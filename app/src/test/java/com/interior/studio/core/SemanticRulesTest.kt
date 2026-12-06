@@ -16,11 +16,22 @@ class SemanticRulesTest {
         assertFalse(SemanticRules.majority(wall,3,3,.5f,.5f,1))
     }
     @Test fun staleAndMovedMasksAreRejected() {
-        assertTrue(SemanticRules.usable(400,0.002f,.999f))
-        assertFalse(SemanticRules.usable(1201,0f,1f))
-        assertFalse(SemanticRules.usable(400,.03f,1f))
-        assertFalse(SemanticRules.usable(400,0f,.97f))
-        assertFalse(SemanticRules.usable(-1,0f,1f))
+        assertTrue(SemanticRules.usable(400,100,0.002f,.999f))
+        // A 2.5s inference must not expire before it arrives.
+        assertTrue(SemanticRules.usable(2600,100,0f,1f))
+        assertFalse(SemanticRules.usable(8001,100,0f,1f))
+        assertFalse(SemanticRules.usable(3500,1801,0f,1f))
+        assertFalse(SemanticRules.usable(400,100,.04f,1f))
+        assertFalse(SemanticRules.usable(400,100,0f,.97f))
+        assertFalse(SemanticRules.usable(-1,0,0f,1f))
+    }
+    @Test fun missingAiNeverBlocksGeometryAndDepth() {
+        assertTrue(SemanticRules.acceptsTarget(false,false))
+        assertTrue(SemanticRules.acceptsTarget(true,true))
+        assertFalse(SemanticRules.acceptsTarget(true,false))
+        assertEquals(350L,SemanticRules.inferenceInterval(120))
+        assertEquals(1000L,SemanticRules.inferenceInterval(3000))
+        assertEquals(2000L,SemanticRules.inferenceInterval(10000))
     }
     @Test fun rejectUncertainMaskEdgesAndOutOfFrame() {
         val mixed=byteArrayOf(9,9,1,9,1,1,15,15,1)

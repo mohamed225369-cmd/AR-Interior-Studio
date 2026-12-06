@@ -45,3 +45,6 @@ Test Paint/Furniture tabs, custom color, opacity, preview, undo, and update flow
 - On Galaxy A55, paint a wall and place an object, then switch Light/Dark/Follow system in Studio settings. Verify AR edits, camera feed, current selection, and active updater remain intact. Relaunch and verify appearance persistence.
 - Check 320–411dp widths, large font settings, collapse/expand, scrollable palette, fixed Apply button, contrast, TalkBack selection labels and focus. Confirm camera reticle remains visible, and touch-through camera works outside panels. Check all three tool tabs and material selection, opacity, custom HEX, Undo, Save, OBJ import, Reset, AI status, permission denied and offline update states.
 - Verify actual live wall color stays the same when appearance switches. Do not infer physical UI quality or AR accuracy from CI alone.
+
+## v0.6.1 loading regression
+Check on A55 that stable AR surfaces allow paint while AI loads or refreshes, and that surface-mode versus AI-assisted status is visible. Hold still through slow inference; a result taking more than 1.2 s should not expire immediately. Move and test stale mask rejection, a door/window, geometry-only fallback, paint continuity, camera tracking loss and recovery, and signed update. Record real latency and FPS. Fallback can paint beyond semantic edges; test this explicitly.

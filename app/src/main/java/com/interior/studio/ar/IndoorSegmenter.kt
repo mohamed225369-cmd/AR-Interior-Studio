@@ -24,7 +24,7 @@ internal class IndoorMask(
     val width:Int,val height:Int,val labels:ByteArray,val texture:ByteArray,
     val sourceVp:FloatArray,val rect:FloatArray,
     val translation:FloatArray,val quaternion:FloatArray,
-    val capturedMs:Long,val inferenceMs:Long,val generation:Long
+    val capturedMs:Long,val completedMs:Long,val inferenceMs:Long,val generation:Long
 ) {
     fun usable(now:Long,pose:Pose,epoch:Long):Boolean {
         if(generation!=epoch) return false
@@ -32,7 +32,7 @@ internal class IndoorMask(
         var d=0f; var dot=0f
         for(i in 0..2) { val delta=t[i]-translation[i]; d+=delta*delta }
         for(i in 0..3) dot+=q[i]*quaternion[i]
-        return SemanticRules.usable(now-capturedMs,d,dot)
+        return SemanticRules.usable(now-capturedMs,now-completedMs,d,dot)
     }
     fun allows(x:Float,y:Float,z:Float,required:Int):Boolean {
         val clip=FloatArray(4)
@@ -56,6 +56,9 @@ internal class IndoorSegmenter(context:Context) {
     @Volatile private var error:String?=null
     @Volatile private var latest:IndoorMask?=null
     private var lastCapture=-1000L
+    private val lastCompleted=AtomicLong(-1000L)
+    private val lastInference=AtomicLong(0L)
+    @Volatile private var everCompleted=false
     private var interpreter:Interpreter?=null
     private var inputWidth=0
     private var inputHeight=0
@@ -97,12 +100,13 @@ internal class IndoorSegmenter(context:Context) {
     fun current(pose:Pose):IndoorMask? =
         latest?.takeIf { it.usable(SystemClock.elapsedRealtime(),pose,generation.get()) }
     fun status(mask:IndoorMask?):String = when {
-        error!=null -> "AI unavailable: "+error
-        !loaded -> "AI loading bundled model…"
-        mask!=null -> "AI active · "+mask.inferenceMs+" ms"
-        busy.get() -> "AI analyzing · hold steady"
-        else -> "AI waiting for a fresh camera frame"
+        error!=null -> "Surface mode · AI unavailable"
+        !loaded -> "Surface mode · AI starting"
+        mask!=null -> "AI assisted · "+(mask.inferenceMs/100*100)+" ms"
+        !everCompleted -> "Surface mode · first AI analysis"
+        else -> "Surface mode · refreshing AI"
     }
+    fun diagnostics():String = error ?: if(everCompleted) "Last inference "+lastInference.get()+" ms" else "No completed inference yet"
 
     private data class PlaneData(val data:ByteArray,val rowStride:Int,val pixelStride:Int)
     private data class CameraInput(
@@ -120,7 +124,9 @@ internal class IndoorSegmenter(context:Context) {
     /** Called only on GL thread: transform while Frame is current, copy YUV and close before returning. */
     fun offer(frame:Frame,vp:FloatArray,width:Int,height:Int,pose:Pose) {
         val now=SystemClock.elapsedRealtime()
-        if(closed || !loaded || error!=null || now-lastCapture<300L || !busy.compareAndSet(false,true)) return
+        if(closed || !loaded || error!=null || now-lastCapture<350L ||
+            now-lastCompleted.get()<SemanticRules.inferenceInterval(lastInference.get()) ||
+            !busy.compareAndSet(false,true)) return
         lastCapture=now
         val epoch=generation.get()
         val job=try {
@@ -141,6 +147,9 @@ internal class IndoorSegmenter(context:Context) {
                 try {
                     if(!closed && generation.get()==job.epoch) {
                         val result=infer(job)
+                        lastInference.set(result.inferenceMs)
+                        lastCompleted.set(result.completedMs)
+                        everCompleted=true
                         if(!closed && generation.get()==job.epoch) latest=result
                     }
                 } catch(e:Exception) {
@@ -191,16 +200,17 @@ internal class IndoorSegmenter(context:Context) {
         val texture=ByteArray(labels.size*2)
         for(i in labels.indices) {
             var best=0; var score=Float.NEGATIVE_INFINITY
-            for(c in 0 until SemanticRules.CLASSES) {
+            for(k in 0 until SemanticRules.CLASSES) {
                 val v=logits.get()
-                if(v>score) { score=v; best=c }
+                if(v>score) { score=v; best=k }
             }
             labels[i]=best.toByte()
             texture[i*2]=if(best==SemanticRules.WALL) 255.toByte() else 0
             texture[i*2+1]=if(best==SemanticRules.FLOOR) 255.toByte() else 0
         }
+        val completed=SystemClock.elapsedRealtime()
         return IndoorMask(outputWidth,outputHeight,labels,texture,job.vp,floatArrayOf(ox,oy,sx,sy),
-            job.translation,job.quaternion,job.captured,SystemClock.elapsedRealtime()-start,job.epoch)
+            job.translation,job.quaternion,job.captured,completed,completed-start,job.epoch)
     }
 
     fun close() {
