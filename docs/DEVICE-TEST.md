@@ -13,3 +13,9 @@ Record phone model, Android version, ARCore version, depth support and lighting.
 - No uploads or network inference; permission list includes camera only at application level (ARCore library manifest may add permissions).
 
 Next engineering milestones: semantic indoor wall masks + temporal reprojection, measured depth/pose alignment, persistent scene relocalization, physically based materials and GLB assets, automated on-device tests, signed release.
+
+## 0.2.0 live scan feedback
+- Verify cold startup and AR service installation stages, low-light and fast-motion guidance, no fake percentage.
+- With the center over empty space, Apply must be disabled. Aim at an eligible plane; outline/reticle turns green and Apply enables. Re-aim at empty space and verify it disables. Tap Apply and confirm the finish changes.
+- Test blue vertical and amber upward outlines, a wall in placement mode (not ready), erase on an unpainted surface (not ready), move without selection, guides off, and screenshots without guide overlays.
+- Pause/resume and confirm status recovers; check physical device shader initialization and aim alignment.

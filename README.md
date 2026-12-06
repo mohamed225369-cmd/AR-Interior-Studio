@@ -1,4 +1,4 @@
-# AR Interior Studio — Android MVP 0.1.0
+# AR Interior Studio — Android MVP 0.2.0
 
 Android-native live AR interior editor. No Unity, server, account, or cloud inference.
 
@@ -6,7 +6,9 @@ Android-native live AR interior editor. No Unity, server, account, or cloud infe
 - Android 10+ with an [ARCore-certified device](https://developers.google.com/ar/devices) and Google Play Services for AR installed.
 - In [Actions](https://github.com/mohamed225369-cmd/AR-Interior-Studio/actions), open a **successful** Android CI run and download the APK artifact. Unzip, then install the debug APK (allow installation from the relevant source if needed). An APK is not available until the build succeeds.
 - Grant camera permission. Move slowly in good lighting; textured walls and floors track better than blank/glossy surfaces.
-- Pick a color, wood or tile, then tap a detected wall or upward-facing surface. Erase removes that surface's edit.
+- The startup panel reports permission, AR service install/update, camera initialization and live tracking. Scanning is indeterminate: ARCore provides no total room-scan percentage. No AI model is downloaded by the app.
+- Blue outlines = tracked vertical planes; amber outlines = upward surfaces (including tables). Aim the center marker at a surface; green and the enabled Apply button mean the current tool can use the target. Select a color/wood/tile, then tap Apply or tap any detected wall or upward-facing surface. Erase removes that surface's edit. Guides can be hidden; saved images exclude scan outlines.
+- Read live wall/upward plane counts, approximate depth availability and guidance for low light, excessive motion or missing visual features.
 - Choose Sofa, Table, Chair or Cabinet and tap the floor. Select, Next, Move, rotation, size and Delete edit furniture.
 - Import OBJ: geometry-only, Y-up, triangulated/convex faces, at most 2 MB, no material files/textures, automatically normalized to 0.8 m maximum dimension. Scale to fit.
 - Save image exports the current rendered camera scene to Pictures/Interior Studio. Reset clears all live edits.

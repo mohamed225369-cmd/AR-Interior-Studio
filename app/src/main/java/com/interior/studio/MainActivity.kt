@@ -30,6 +30,13 @@ class MainActivity:Activity() {
     private lateinit var surface:GLSurfaceView
     private lateinit var renderer:ArRenderer
     private lateinit var status:TextView
+    private lateinit var phase:TextView
+    private lateinit var telemetry:TextView
+    private lateinit var aim:TextView
+    private lateinit var applyButton:Button
+    private lateinit var progress:ProgressBar
+    private var guidesEnabled=true
+    private var selectedFinish="Default sage"
     private lateinit var controls:LinearLayout
     private lateinit var retry:Button
     private var session:Session?=null
@@ -44,7 +51,7 @@ class MainActivity:Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         renderer=ArRenderer({ windowManager.defaultDisplay.rotation },
-            { message -> runOnUiThread { status.text=message } },
+            { readout -> runOnUiThread { if(running && !isDestroyed) showScan(readout) } },
             { bitmap -> if(!worker.isShutdown) worker.execute { save(bitmap) } else bitmap.recycle() })
         surface=GLSurfaceView(this).apply {
             setEGLContextClientVersion(2)
@@ -64,15 +71,46 @@ class MainActivity:Activity() {
             background=rounded(Color.argb(224,20,32,30),18)
         }
         top.addView(TextView(this).apply { text="INTERIOR STUDIO  /  LIVE"; textSize=13f; setTextColor(accent); typeface=Typeface.DEFAULT_BOLD })
-        status=TextView(this).apply { text="Starting camera…"; textSize=13f; setTextColor(Color.WHITE) }
+        val stageRow=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL; orientation=LinearLayout.HORIZONTAL }
+        progress=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate=true; contentDescription="AR initialization or scanning in progress"
+        }
+        stageRow.addView(progress,LinearLayout.LayoutParams(dp(20),dp(20)).apply { marginEnd=dp(8) })
+        phase=TextView(this).apply { text="Preparing AR…"; textSize=15f; typeface=Typeface.DEFAULT_BOLD; setTextColor(accent) }
+        stageRow.addView(phase,LinearLayout.LayoutParams(0,-2,1f))
+        top.addView(stageRow)
+        status=TextView(this).apply { text="Starting camera…"; textSize=13f; setTextColor(Color.WHITE); maxLines=3 }
         top.addView(status)
+        telemetry=TextView(this).apply { text="Walls —  •  Surfaces —  •  Depth —"; textSize=11f; setTextColor(Color.rgb(201,215,210)) }
+        top.addView(telemetry)
         retry=button("Retry camera") { startAr() }.apply { visibility=View.GONE }
         top.addView(retry)
         root.addView(top,FrameLayout.LayoutParams(-1,-2,Gravity.TOP).apply { setMargins(dp(12),dp(12),dp(12),0) })
+        aim=TextView(this).apply {
+            text="⊕"; textSize=36f; gravity=Gravity.CENTER; setTextColor(Color.rgb(255,196,92))
+            contentDescription="Center target"; visibility=View.INVISIBLE
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setShadowLayer(dp(3).toFloat(),0f,0f,Color.BLACK)
+        }
+        root.addView(aim,FrameLayout.LayoutParams(dp(54),dp(54),Gravity.CENTER))
         controls=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(8),dp(10),dp(8))
             background=rounded(Color.argb(238,20,32,30),20)
         }
+        val actionRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        applyButton=button("Scanning…") { edit { applyAtAim() } }.apply {
+            isEnabled=false; alpha=.48f; setTextColor(dark); background=rounded(accent,12)
+            layoutParams=LinearLayout.LayoutParams(0,dp(44),1f).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
+        }
+        actionRow.addView(applyButton)
+        actionRow.addView(button("Guides on") {
+            guidesEnabled=!guidesEnabled
+            val enabled=guidesEnabled
+            edit { setGuides(enabled) }
+            val guideButton=actionRow.getChildAt(1) as Button
+            guideButton.text=if(guidesEnabled) "Guides on" else "Guides off"
+        })
+        controls.addView(actionRow)
         label("01  /  SURFACE FINISH")
         row {
             swatch("Sage",floatArrayOf(.55f,.70f,.59f))
@@ -80,13 +118,13 @@ class MainActivity:Activity() {
             swatch("White",floatArrayOf(.91f,.92f,.89f))
             swatch("Blue",floatArrayOf(.35f,.53f,.76f))
             swatch("Rose",floatArrayOf(.78f,.51f,.49f))
-            addView(button("Wood") { edit { setFinish(SurfaceFinish(floatArrayOf(.65f,.42f,.24f),Finish.WOOD)) } })
-            addView(button("Tile") { edit { setFinish(SurfaceFinish(floatArrayOf(.76f,.77f,.72f),Finish.TILE)) } })
-            addView(button("Erase") { edit { setMode(EditMode.ERASE_PAINT) } })
+            addView(button("Wood") { pickFinish("Wood",SurfaceFinish(floatArrayOf(.65f,.42f,.24f),Finish.WOOD)) })
+            addView(button("Tile") { pickFinish("Tile",SurfaceFinish(floatArrayOf(.76f,.77f,.72f),Finish.TILE)) })
+            addView(button("Erase") { changeMode { setMode(EditMode.ERASE_PAINT) } })
         }
         label("02  /  FURNITURE")
         row {
-            for(kind in Furniture.entries) addView(button(kind.name.lowercase().replaceFirstChar { it.uppercase() }) { edit { choose(kind) } })
+            for(kind in Furniture.entries) addView(button(kind.name.lowercase().replaceFirstChar { it.uppercase() }) { changeMode { choose(kind) } })
             addView(button("Import OBJ") {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     type="*/*"; addCategory(Intent.CATEGORY_OPENABLE)
@@ -94,9 +132,9 @@ class MainActivity:Activity() {
             })
         }
         row {
-            addView(button("Select") { edit { setMode(EditMode.SELECT) } })
-            addView(button("Next") { edit { next() } })
-            addView(button("Move") { edit { setMode(EditMode.MOVE) } })
+            addView(button("Select") { changeMode { setMode(EditMode.SELECT) } })
+            addView(button("Next") { changeMode { next() } })
+            addView(button("Move") { changeMode { setMode(EditMode.MOVE) } })
             addView(button("↶ 15°") { edit { rotate(-15f) } })
             addView(button("↷ 15°") { edit { rotate(15f) } })
             addView(button("− Size") { edit { scale(.9f) } })
@@ -112,7 +150,7 @@ class MainActivity:Activity() {
             })
             addView(button("Help") {
                 AlertDialog.Builder(this@MainActivity).setTitle("How to use")
-                    .setMessage("Move slowly around a textured, well-lit room. Pick a finish and tap a detected wall or floor. Choose furniture and tap an upward-facing plane. Select or cycle objects, then move, rotate, resize or delete. Save image exports the camera view. Depth is optional; paint may extend over real objects when depth is unavailable. Edits last for this AR session.")
+                    .setMessage("Move slowly around a textured, well-lit room. Blue outlines = detected vertical surfaces; amber = upward surfaces (including tables). Aim the center marker at a surface. Green means ready: choose a finish, then Apply finish or tap the surface. Orange means the target is not ready for the current tool. Toggle Guides to hide outlines. Depth is optional and may still be warming up. There is no AI model download. Choose furniture and place it on a detected upward surface. Save image exports the edited camera view without guide outlines. Edits last for this AR session.")
                     .setPositiveButton("OK",null).show()
             })
         }
@@ -140,17 +178,73 @@ class MainActivity:Activity() {
         controls.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; addView(strip) })
     }
     private fun LinearLayout.swatch(name:String,rgb:FloatArray) {
-        addView(button(name) { edit { setFinish(SurfaceFinish(rgb)) } }.apply {
+        addView(button(name) { pickFinish(name,SurfaceFinish(rgb)) }.apply {
             background=rounded(Color.rgb((rgb[0]*255).toInt(),(rgb[1]*255).toInt(),(rgb[2]*255).toInt()),12)
             setTextColor(dark)
         })
+    }
+    private fun changeMode(action:ArRenderer.()->Unit) {
+        if(running) {
+            applyButton.isEnabled=false; applyButton.alpha=.48f
+            aim.setTextColor(Color.rgb(255,196,92))
+        }
+        edit { action(); resetStatus() }
+    }
+    private fun pickFinish(name:String,finish:SurfaceFinish) {
+        selectedFinish=name
+        changeMode { setFinish(finish) }
+    }
+    private fun boot(title:String,detail:String,busy:Boolean) {
+        phase.text=title; phase.setTextColor(if(busy) accent else Color.rgb(255,180,99))
+        status.text=detail; telemetry.text="Walls —  •  Surfaces —  •  Depth —"
+        progress.visibility=if(busy) View.VISIBLE else View.GONE
+        aim.visibility=View.INVISIBLE
+        applyButton.text="Not ready"; applyButton.isEnabled=false; applyButton.alpha=.48f
+    }
+    private fun showScan(value:ScanStatus) {
+        phase.text=when(value.stage) {
+            ScanStage.OPENING_CAMERA -> "Starting camera"
+            ScanStage.TRACKING -> "Finding position"
+            ScanStage.SCANNING -> if(value.walls+value.upward==0) "Scanning room" else "Finding a valid target"
+            ScanStage.READY -> if(value.mode==EditMode.SELECT) "Tracking • object editing" else "Ready to edit"
+            ScanStage.ERROR -> "AR error"
+        }
+        phase.setTextColor(if(value.canApply || value.stage==ScanStage.READY) accent else Color.rgb(255,196,92))
+        progress.visibility=if(value.scanning) View.VISIBLE else View.GONE
+        val targetText=when(value.target) {
+            ScanTarget.WALL -> "Wall-like surface"
+            ScanTarget.UPWARD -> "Floor / upward surface"
+            ScanTarget.NONE -> "No surface at center"
+        }
+        val depth=when(value.depth) {
+            DepthStatus.ACTIVE -> "active"
+            DepthStatus.WARMING_UP -> "warming up"
+            DepthStatus.NOT_SUPPORTED -> "unsupported"
+            DepthStatus.NOT_CHECKED -> "pending"
+        }
+        telemetry.text="Walls "+value.walls+"  •  Upward "+value.upward+"  •  Depth "+depth+
+            "  •  Objects "+value.objects
+        status.text=if(value.notice.isNotEmpty()) value.notice+" • "+value.detail else value.detail
+        val showAim=value.stage==ScanStage.SCANNING || value.stage==ScanStage.READY || value.stage==ScanStage.TRACKING
+        aim.visibility=if(showAim && value.mode!=EditMode.SELECT) View.VISIBLE else View.INVISIBLE
+        aim.setTextColor(if(value.canApply) accent else Color.rgb(255,196,92))
+        aim.contentDescription=targetText
+        applyButton.isEnabled=value.canApply
+        applyButton.alpha=if(value.canApply) 1f else .48f
+        applyButton.text=when {
+            value.stage==ScanStage.ERROR -> "Not ready"
+            value.mode==EditMode.SELECT -> "Select object"
+            value.canApply && value.mode==EditMode.PAINT -> "Apply "+selectedFinish+" • "+if(value.target==ScanTarget.WALL) "Wall" else "Surface"
+            value.canApply -> value.actionLabel
+            else -> if(value.target==ScanTarget.WALL) "Wall detected • aim / choose tool" else if(value.target==ScanTarget.UPWARD) "Surface detected • not ready" else "Aim at a surface"
+        }
     }
     private fun edit(action:ArRenderer.()->Unit) {
         if(!running) { Toast.makeText(this,"Camera is not ready",Toast.LENGTH_SHORT).show(); return }
         surface.queueEvent { renderer.action() }
     }
     private fun fail(message:String) {
-        status.text=message; retry.visibility=View.VISIBLE
+        boot("Action required",message,false); retry.visibility=View.VISIBLE
     }
     private fun startAr() {
         if(running || isFinishing) return
@@ -161,10 +255,16 @@ class MainActivity:Activity() {
         }
         try {
             if(session==null) {
+                boot("Checking ARCore","Checking Google Play Services for AR. No AI model download.",true)
                 when(ArCoreApk.getInstance().requestInstall(this,!installRequested)) {
-                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> { installRequested=true; status.text="Install or update Google Play Services for AR"; return }
+                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
+                        installRequested=true
+                        boot("AR service install / update","Finish installation in Google Play Services for AR. Download progress is shown by Android, not this app.",true)
+                        return
+                    }
                     ArCoreApk.InstallStatus.INSTALLED -> Unit
                 }
+                boot("Initializing AR session","Configuring camera, tracking, surface detection and depth.",true)
                 val s=Session(this)
                 try {
                     val config=Config(s).apply {
@@ -179,14 +279,18 @@ class MainActivity:Activity() {
                 } catch(e:Exception) { s.close(); throw e }
             }
             val s=session ?: return
-            s.resume(); renderer.session=s; surface.onResume(); running=true; retry.visibility=View.GONE
-            status.text="Scan walls and floor slowly"
+            boot("Starting camera","Waiting for camera frames, then scanning surfaces.",true)
+            s.resume(); renderer.session=s
+            running=true; retry.visibility=View.GONE
+            val enabled=guidesEnabled
+            surface.queueEvent { renderer.resetStatus(); renderer.setGuides(enabled) }
+            surface.onResume()
         } catch(e:Exception) { fail("AR unavailable: "+e.javaClass.simpleName+". Check device support and Google Play Services for AR.") }
     }
     override fun onResume() { super.onResume(); startAr() }
     override fun onPause() {
         if(running) {
-            surface.onPause(); renderer.session=null; session?.pause(); running=false
+            running=false; surface.onPause(); renderer.session=null; session?.pause()
         }
         super.onPause()
     }
@@ -214,7 +318,7 @@ class MainActivity:Activity() {
                 } ?: error("Could not open file")
                 val mesh=ObjParser.parse(raw)
                 runOnUiThread { if(!isDestroyed) {
-                    surface.queueEvent { renderer.chooseMesh(mesh) }
+                    changeMode { chooseMesh(mesh) }
                     Toast.makeText(this,"OBJ loaded. Tap the floor to place.",Toast.LENGTH_LONG).show()
                 } }
             } catch(e:Exception) { runOnUiThread { if(!isDestroyed) Toast.makeText(this,"Import failed: "+(e.message?:"Invalid OBJ"),Toast.LENGTH_LONG).show() } }

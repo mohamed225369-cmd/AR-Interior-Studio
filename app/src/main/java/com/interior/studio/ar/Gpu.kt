@@ -32,6 +32,18 @@ internal class Gpu {
     private val mvp=FloatArray(16)
     private val mv=FloatArray(16)
     private val meshes=IdentityHashMap<Mesh,FloatBuffer>()
+    private var planeBuffer:FloatBuffer?=null
+    private fun polygonVertices(polygon:FloatBuffer):FloatBuffer {
+        val poly=polygon.duplicate(); val n=poly.remaining()/2
+        if((planeBuffer?.capacity() ?: 0)<n*3) {
+            planeBuffer=ByteBuffer.allocateDirect(n*3*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        }
+        val out=planeBuffer!!
+        out.clear()
+        repeat(n) { out.put(poly.get()); out.put(0f); out.put(poly.get()) }
+        out.flip()
+        return out
+    }
     var hasDepth=false; private set
     fun init() {
         meshes.clear(); depthBytes=null; depthWidth=0; depthHeight=0
@@ -119,18 +131,38 @@ internal class Gpu {
     }
     fun paint(view:FloatArray,model:FloatArray,polygon:FloatBuffer,finish:SurfaceFinish) {
         if(polygon.remaining()<6) return
-        val poly=polygon.duplicate(); val n=poly.remaining()/2
-        val vertices=FloatArray(n*3)
-        for(i in 0 until n) { vertices[i*3]=poly.get(); vertices[i*3+1]=0f; vertices[i*3+2]=poly.get() }
+        val vertices=polygonVertices(polygon); val n=vertices.remaining()/3
         matrices(view,model)
         u1i("uPaint",1); u1i("uFinish",finish.finish.shaderId)
         glUniform3fv(u("uTint"),1,finish.rgb,0); glUniform1f(u("uSelected"),0f)
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
         val p=glGetAttribLocation(scene,"aPosition"); val normal=glGetAttribLocation(scene,"aNormal"); val color=glGetAttribLocation(scene,"aColor")
-        glEnableVertexAttribArray(p); glVertexAttribPointer(p,3,GL_FLOAT,false,0,floats(vertices))
+        glEnableVertexAttribArray(p); glVertexAttribPointer(p,3,GL_FLOAT,false,0,vertices)
         glDisableVertexAttribArray(normal); glVertexAttrib3f(normal,0f,1f,0f)
         glDisableVertexAttribArray(color); glVertexAttrib3f(color,1f,1f,1f)
         glDrawArrays(GL_TRIANGLE_FAN,0,n)
+        glDisableVertexAttribArray(p); glDepthMask(true); glDisable(GL_BLEND)
+    }
+    fun guide(view:FloatArray,model:FloatArray,polygon:FloatBuffer,color:FloatArray,target:Boolean) {
+        if(polygon.remaining()<6) return
+        val vertices=polygonVertices(polygon); val n=vertices.remaining()/3
+        matrices(view,model)
+        u1i("uPaint",2); u1i("uFinish",0)
+        glUniform3fv(u("uTint"),1,color,0)
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
+        val p=glGetAttribLocation(scene,"aPosition")
+        val normal=glGetAttribLocation(scene,"aNormal"); val c=glGetAttribLocation(scene,"aColor")
+        glEnableVertexAttribArray(p); glVertexAttribPointer(p,3,GL_FLOAT,false,0,vertices)
+        glDisableVertexAttribArray(normal); glVertexAttrib3f(normal,0f,1f,0f)
+        glDisableVertexAttribArray(c); glVertexAttrib3f(c,1f,1f,1f)
+        if(target) {
+            glUniform1f(u("uGuideAlpha"),.14f)
+            glDrawArrays(GL_TRIANGLE_FAN,0,n)
+        }
+        glUniform1f(u("uGuideAlpha"),if(target) .95f else .58f)
+        glLineWidth(if(target) 3f else 1f)
+        glDrawArrays(GL_LINE_LOOP,0,n)
+        glLineWidth(1f)
         glDisableVertexAttribArray(p); glDepthMask(true); glDisable(GL_BLEND)
     }
     fun objectMesh(view:FloatArray,model:FloatArray,mesh:Mesh,selected:Boolean) {
@@ -155,14 +187,14 @@ internal class Gpu {
         private const val BACK_VERTEX="""
             attribute vec2 aPosition;
             attribute vec2 aUv;
-            varying vec2 vUv;
+            varying mediump vec2 vUv;
             void main(){gl_Position=vec4(aPosition,0.0,1.0);vUv=aUv;}
         """
         private const val BACK_FRAGMENT="""
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             uniform samplerExternalOES uCamera;
-            varying vec2 vUv;
+            varying mediump vec2 vUv;
             void main(){gl_FragColor=texture2D(uCamera,vUv);}
         """
         private const val SCENE_VERTEX="""
@@ -195,7 +227,7 @@ internal class Gpu {
             uniform int uFinish;
             uniform vec3 uTint;
             uniform vec2 uUvOrigin,uUvX,uUvY;
-            uniform float uSelected,uLight;
+            uniform float uSelected,uLight,uGuideAlpha;
             varying vec4 vClip;
             varying float vDepth;
             varying vec3 vNormal;
@@ -208,10 +240,12 @@ internal class Gpu {
                 if(uHasDepth==1 && all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0)))){
                     vec4 depthSample=texture2D(uDepth,uv);
                     float real=(depthSample.r*255.0+depthSample.a*65280.0)*0.001;
-                    float tolerance=uPaint==1?max(0.14,vDepth*0.045):max(0.07,vDepth*0.025);
+                    float tolerance=uPaint!=0?max(0.14,vDepth*0.045):max(0.07,vDepth*0.025);
                     if(real>0.001 && vDepth>real+tolerance) discard;
                 }
-                if(uPaint==1){
+                if(uPaint==2){
+                    gl_FragColor=vec4(uTint,uGuideAlpha);
+                }else if(uPaint==1){
                     vec3 original=texture2D(uCamera,uv).rgb;
                     float luminance=dot(original,vec3(0.2126,0.7152,0.0722));
                     vec3 tint=uTint;
