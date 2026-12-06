@@ -41,6 +41,8 @@ class MainActivity:Activity() {
     private lateinit var status:TextView
     private lateinit var phase:TextView
     private lateinit var telemetry:TextView
+    private lateinit var aiText:TextView
+    private var aiEnabled=true
     private lateinit var aim:TextView
     private lateinit var applyButton:Button
     private lateinit var progress:ProgressBar
@@ -77,7 +79,7 @@ class MainActivity:Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        renderer=ArRenderer({ windowManager.defaultDisplay.rotation },
+        renderer=ArRenderer(this,{ windowManager.defaultDisplay.rotation },
             { readout -> runOnUiThread { if(running && !isDestroyed) showScan(readout) } },
             { bitmap -> if(!worker.isShutdown) worker.execute { save(bitmap) } else bitmap.recycle() })
         surface=GLSurfaceView(this).apply {
@@ -118,6 +120,8 @@ class MainActivity:Activity() {
         top.addView(status)
         telemetry=TextView(this).apply { text="Walls —  •  Surfaces —  •  Depth —"; textSize=11f; setTextColor(Color.rgb(201,215,210)) }
         top.addView(telemetry)
+        aiText=TextView(this).apply { text="AI loading bundled model…"; textSize=11f; setTextColor(accent); maxLines=2 }
+        top.addView(aiText)
         retry=button("Retry camera") { startAr() }.apply { visibility=View.GONE }
         top.addView(retry)
         updateRow=LinearLayout(this).apply {
@@ -294,7 +298,7 @@ class MainActivity:Activity() {
             .setPositiveButton("Apply") { _,_-> pickFinish(selectedFinish,currentFinish.copy(opacity=(slider.progress+15)/100f)) }.show()
     }
     private fun showStudioMenu() {
-        val actions=arrayOf("Save photo",if(guidesEnabled) "Hide scan outlines" else "Show scan outlines","Check for updates","Reset scene","How to use")
+        val actions=arrayOf("Save photo",if(guidesEnabled) "Hide scan outlines" else "Show scan outlines","Check for updates","Reset scene","How to use",if(aiEnabled) "AI precision: on" else "AI precision: off")
         AlertDialog.Builder(this).setTitle("Studio").setItems(actions) { _,which ->
             when(which) {
                 0 -> edit { requestSnapshot() }
@@ -303,8 +307,14 @@ class MainActivity:Activity() {
                 3 -> AlertDialog.Builder(this).setTitle("Reset the scene?").setMessage("All live edits will be removed.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Reset") { _,_-> edit { clear() } }.show()
                 4 -> AlertDialog.Builder(this).setTitle("Design in three steps")
-                    .setMessage("Move slowly around room corners. Aim at a wall until the marker turns green. Select a color, optionally preview, then Apply. Undo reverses paint edits. Switch to Furniture to place objects. Depth is approximate and cannot reliably identify windows or doors.")
+                    .setMessage("Move slowly around room corners. Aim at a wall until the marker turns green. Select a color, optionally preview, then Apply. Undo reverses paint edits. Switch to Furniture to place objects. AI uses wall/floor pixel labels with ARCore and depth. Hold steady when AI is analyzing. Other objects are excluded when correctly recognized; switch AI precision off for geometry-only editing.")
                     .setPositiveButton("Got it",null).show()
+                5 -> {
+                    aiEnabled=!aiEnabled
+                    val enabled=aiEnabled
+                    aiText.text=if(enabled) "AI waiting for analysis" else "AI off · geometry only"
+                    if(running) changeMode { setAi(enabled) }
+                }
             }
         }.show()
     }
@@ -322,11 +332,13 @@ class MainActivity:Activity() {
     private fun boot(title:String,detail:String,busy:Boolean) {
         phase.text=title; phase.setTextColor(if(busy) accent else Color.rgb(255,180,99))
         status.text=detail; telemetry.text="Walls —  •  Surfaces —  •  Depth —"
+        aiText.text=if(aiEnabled) "AI loading bundled model…" else "AI off · geometry only"
         progress.visibility=if(busy) View.VISIBLE else View.GONE
         aim.visibility=View.INVISIBLE
         applyButton.text="Not ready"; applyButton.isEnabled=false; applyButton.alpha=.48f
     }
     private fun showScan(value:ScanStatus) {
+        aiText.text=value.aiStatus
         phase.text=when(value.stage) {
             ScanStage.OPENING_CAMERA -> "Starting camera"
             ScanStage.TRACKING -> "Finding position"
@@ -411,11 +423,12 @@ class MainActivity:Activity() {
             running=true; retry.visibility=View.GONE
             val enabled=guidesEnabled
             val livePreview=previewEnabled
+            val smartPaint=aiEnabled
             val style=currentFinish
             val paint=paintTools
             val initialize=!startedOnce
             startedOnce=true
-            surface.queueEvent { renderer.resetStatus(); renderer.setGuides(enabled); renderer.setPreview(livePreview); if(initialize) { if(paint) renderer.setFinish(style) else renderer.setMode(EditMode.SELECT) } }
+            surface.queueEvent { renderer.resetTracking(); renderer.setGuides(enabled); renderer.setPreview(livePreview); renderer.setAi(smartPaint); if(initialize) { if(paint) renderer.setFinish(style) else renderer.setMode(EditMode.SELECT) } }
             surface.onResume()
         } catch(e:Exception) { fail("AR unavailable: "+e.javaClass.simpleName+". Check device support and Google Play Services for AR.") }
     }
@@ -499,7 +512,7 @@ class MainActivity:Activity() {
         }
         super.onPause()
     }
-    override fun onDestroy() { updater.close(); session?.close(); session=null; worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() { updater.close(); renderer.close(); session?.close(); session=null; worker.shutdown(); super.onDestroy() }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==101 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) startAr()

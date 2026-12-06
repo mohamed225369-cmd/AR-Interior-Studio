@@ -20,6 +20,11 @@ internal fun floats(values:FloatArray):FloatBuffer =
 internal class Gpu {
     var cameraTexture=0; private set
     private var depthTexture=0
+    private var semanticTexture=0
+    private var semanticMode=0
+    private var uploadedMask:IndoorMask?=null
+    private var activeMask:IndoorMask?=null
+    private var maskBytes:ByteBuffer?=null
     private var background=0
     private var scene=0
     private var depthBytes:ByteBuffer?=null
@@ -51,6 +56,12 @@ internal class Gpu {
         meshes.clear(); depthBytes=null; depthWidth=0; depthHeight=0
         cameraTexture=texture(GL_TEXTURE_EXTERNAL_OES,GL_LINEAR)
         depthTexture=texture(GL_TEXTURE_2D,GL_NEAREST)
+        semanticTexture=texture(GL_TEXTURE_2D,GL_LINEAR)
+        uploadedMask=null; activeMask=null; maskBytes=null; semanticMode=0
+        // Initialize all sampler bindings even before the first inference.
+        glBindTexture(GL_TEXTURE_2D,semanticTexture)
+        val blank=ByteBuffer.allocateDirect(2); blank.put(0.toByte()); blank.put(0.toByte()); blank.rewind()
+        glTexImage2D(GL_TEXTURE_2D,0,GL_LUMINANCE_ALPHA,1,1,0,GL_LUMINANCE_ALPHA,GL_UNSIGNED_BYTE,blank)
         background=program(BACK_VERTEX,BACK_FRAGMENT)
         scene=program(SCENE_VERTEX,SCENE_FRAGMENT)
         glClearColor(.04f,.06f,.06f,1f)
@@ -115,6 +126,17 @@ internal class Gpu {
         }
         return TargetAccuracy.medianDepth(depthSamples)
     }
+    fun setSemantic(mask:IndoorMask?,enabled:Boolean) {
+        activeMask=if(enabled) mask else null
+        semanticMode=if(!enabled) 0 else if(mask==null) 1 else 2
+        if(mask==null || !enabled || mask===uploadedMask) return
+        if(maskBytes?.capacity()!=mask.texture.size) maskBytes=ByteBuffer.allocateDirect(mask.texture.size)
+        val buffer=maskBytes!!; buffer.clear(); buffer.put(mask.texture); buffer.flip()
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D,semanticTexture)
+        glPixelStorei(GL_UNPACK_ALIGNMENT,1)
+        glTexImage2D(GL_TEXTURE_2D,0,GL_LUMINANCE_ALPHA,mask.width,mask.height,0,GL_LUMINANCE_ALPHA,GL_UNSIGNED_BYTE,buffer)
+        uploadedMask=mask
+    }
     fun drawBackground() {
         glDisable(GL_DEPTH_TEST); glDepthMask(false); glDisable(GL_BLEND)
         glUseProgram(background); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_EXTERNAL_OES,cameraTexture)
@@ -132,7 +154,13 @@ internal class Gpu {
         glUseProgram(scene)
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_EXTERNAL_OES,cameraTexture)
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,depthTexture)
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D,semanticTexture)
         u1i("uCamera",0); u1i("uDepth",1); u1i("uHasDepth",if(hasDepth) 1 else 0)
+        u1i("uSemantic",2); u1i("uSemanticMode",semanticMode)
+        activeMask?.let { mask ->
+            glUniformMatrix4fv(u("uMaskVp"),1,false,mask.sourceVp,0)
+            glUniform4fv(u("uMaskRect"),1,mask.rect,0)
+        }
         glUniform2f(u("uDepthStep"),1f/depthWidth.coerceAtLeast(1),1f/depthHeight.coerceAtLeast(1))
         glUniform2f(u("uUvOrigin"),corners[0],corners[1])
         glUniform2f(u("uUvX"),corners[2]-corners[0],corners[3]-corners[1])
@@ -147,11 +175,12 @@ internal class Gpu {
         glUniformMatrix4fv(u("uMv"),1,false,mv,0)
         glUniformMatrix4fv(u("uModel"),1,false,model,0)
     }
-    fun paint(view:FloatArray,model:FloatArray,polygon:FloatBuffer,finish:SurfaceFinish) {
+    fun paint(view:FloatArray,model:FloatArray,polygon:FloatBuffer,finish:SurfaceFinish,semanticClass:Int) {
+        if(semanticMode==1) return
         if(polygon.remaining()<6) return
         val vertices=polygonVertices(polygon); val n=vertices.remaining()/3
         matrices(view,model)
-        u1i("uPaint",1); u1i("uFinish",finish.finish.shaderId)
+        u1i("uPaint",1); u1i("uFinish",finish.finish.shaderId); u1i("uSemanticClass",semanticClass)
         glUniform3fv(u("uTint"),1,finish.rgb,0); glUniform1f(u("uSelected"),0f)
         glUniform1f(u("uOpacity"),finish.opacity)
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
@@ -223,6 +252,8 @@ internal class Gpu {
             uniform mat4 uMvp;
             uniform mat4 uMv;
             uniform mat4 uModel;
+            uniform mat4 uMaskVp;
+            varying vec4 vMaskClip;
             varying vec4 vClip;
             varying float vDepth;
             varying vec3 vNormal;
@@ -231,6 +262,7 @@ internal class Gpu {
             void main(){
                 vec4 p=vec4(aPosition,1.0);
                 vClip=uMvp*p; gl_Position=vClip;
+                vMaskClip=uMaskVp*uModel*p;
                 vDepth=-(uMv*p).z;
                 vNormal=normalize((uModel*vec4(aNormal,0.0)).xyz);
                 vColor=aColor; vLocal=aPosition.xz;
@@ -241,6 +273,9 @@ internal class Gpu {
             precision highp float;
             uniform samplerExternalOES uCamera;
             uniform sampler2D uDepth;
+            uniform sampler2D uSemantic;
+            uniform int uSemanticMode,uSemanticClass;
+            uniform vec4 uMaskRect;
             uniform int uHasDepth;
             uniform int uPaint;
             uniform int uFinish;
@@ -248,6 +283,7 @@ internal class Gpu {
             uniform vec2 uUvOrigin,uUvX,uUvY,uDepthStep;
             uniform float uSelected,uLight,uGuideAlpha,uOpacity;
             varying vec4 vClip;
+            varying vec4 vMaskClip;
             varying float vDepth;
             varying vec3 vNormal;
             varying vec3 vColor;
@@ -285,6 +321,17 @@ internal class Gpu {
                 if(uPaint==2){
                     gl_FragColor=vec4(uTint,uGuideAlpha);
                 }else if(uPaint==1){
+                    if(uSemanticMode==1) discard;
+                    if(uSemanticMode==2) {
+                        if(vMaskClip.w<=0.0) discard;
+                        vec2 prior=vMaskClip.xy/vMaskClip.w;
+                        vec2 src=vec2(prior.x*0.5+0.5,0.5-prior.y*0.5);
+                        if(any(lessThan(src,vec2(0.0))) || any(greaterThan(src,vec2(1.0)))) discard;
+                        vec4 seg=texture2D(uSemantic,uMaskRect.xy+src*uMaskRect.zw);
+                        float allowed=uSemanticClass==1?seg.r:(uSemanticClass==4?seg.a:0.0);
+                        visibility*=smoothstep(0.60,0.95,allowed);
+                        if(visibility<0.02) discard;
+                    }
                     vec3 original=texture2D(uCamera,uv).rgb;
                     float luminance=dot(original,vec3(0.2126,0.7152,0.0722));
                     vec3 tint=uTint;

@@ -6,3 +6,7 @@
 *.jks
 *.keystore
 .env
+
+# Generated, CI-validated model assets (not source code)
+/app/src/main/assets/models/*.tflite
+/app/src/main/assets/models/model-info.json

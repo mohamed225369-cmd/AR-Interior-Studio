@@ -1,6 +1,7 @@
 package com.interior.studio.ar
 
 import android.graphics.Bitmap
+import android.content.Context
 import android.os.SystemClock
 import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
@@ -29,6 +30,7 @@ import com.interior.studio.core.DepthStatus
 import com.interior.studio.core.ScanRules
 import com.interior.studio.core.TargetAccuracy
 import com.interior.studio.core.TargetHold
+import com.interior.studio.core.SemanticRules
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
@@ -37,6 +39,7 @@ import kotlin.math.hypot
 
 /** All AR handles and scene mutations are confined to the GLSurfaceView thread. */
 class ArRenderer(
+    context:Context,
     private val rotation:()->Int,
     private val status:(ScanStatus)->Unit,
     private val snapshot:(Bitmap)->Unit
@@ -45,6 +48,9 @@ class ArRenderer(
     @Volatile var depthEnabled=false
     private var bound:Session?=null
     private val gpu=Gpu()
+    private val segmenter=IndoorSegmenter(context)
+    private var aiEnabled=true
+    private var wasTracking=false
     private var width=1; private var height=1
     private var displayRotation=-1
     private var geometryDirty=true
@@ -82,6 +88,11 @@ class ArRenderer(
     fun applyAtAim() { aimRequested=true }
     fun setGuides(enabled:Boolean) { guides=enabled }
     fun setPreview(enabled:Boolean) { preview=enabled }
+    fun setAi(enabled:Boolean) {
+        if(aiEnabled!=enabled) { aiEnabled=enabled; segmenter.invalidate(); resetStatus() }
+    }
+    fun resetTracking() { segmenter.invalidate(); wasTracking=false; resetStatus() }
+    fun close() { segmenter.close() }
     fun resetStatus() { lastStatus=null; pendingTap.set(null); aimRequested=false; readyPlane=null; hold.reset() }
     fun undoPaint() {
         while(history.isNotEmpty()) {
@@ -151,7 +162,7 @@ class ArRenderer(
             if(gpuError.isNotEmpty()) report(ScanStatus(ScanStage.ERROR,gpuError,mode))
             return
         }
-        if(bound!==s) { s.setCameraTextureName(gpu.cameraTexture); bound=s; geometryDirty=true }
+        if(bound!==s) { s.setCameraTextureName(gpu.cameraTexture); bound=s; geometryDirty=true; resetTracking() }
         val r=rotation()
         if(geometryDirty || r!=displayRotation) {
             s.setDisplayGeometry(r,width,height); displayRotation=r; geometryDirty=false
@@ -165,13 +176,19 @@ class ArRenderer(
         gpu.updateCoordinates(frame); gpu.drawBackground()
         val camera=frame.camera
         if(camera.trackingState!=TrackingState.TRACKING) {
+            if(wasTracking) resetTracking()
             pendingTap.set(null); aimRequested=false; hold.reset(); readyPlane=null
             report(ScanStatus(ScanStage.TRACKING,trackingHint(camera.trackingFailureReason.name),mode,
-                objects=objects.size,depth=if(depthEnabled) DepthStatus.WARMING_UP else DepthStatus.NOT_SUPPORTED))
+                objects=objects.size,depth=if(depthEnabled) DepthStatus.WARMING_UP else DepthStatus.NOT_SUPPORTED,
+                aiStatus=if(aiEnabled) segmenter.status(null) else "AI off · geometry only"))
             return
         }
         camera.getViewMatrix(view,0); camera.getProjectionMatrix(projection,0,.05f,50f)
         Matrix.multiplyMM(vp,0,projection,0,view,0)
+        wasTracking=true
+        val semantic=if(aiEnabled) segmenter.current(camera.pose) else null
+        if(aiEnabled) segmenter.offer(frame,vp,width,height,camera.pose)
+        gpu.setSemantic(semantic,aiEnabled)
         gpu.noDepth()
         if(depthEnabled) try {
             val image=frame.acquireDepthImage16Bits()
@@ -181,7 +198,8 @@ class ArRenderer(
         val center=planeHit(frame,width/2f,height/2f,false)
         val targetPlane=(center?.trackable as? Plane)?.let { root(it) }
         val target=targetKind(targetPlane)
-        val stable=hold.observe(targetPlane,SystemClock.elapsedRealtime())
+        val aiAccept=semanticAllows(center,target,semantic)
+        val stable=hold.observe(if(aiAccept) targetPlane else null,SystemClock.elapsedRealtime())
         val previousReady=readyPlane
         readyPlane=if(stable) targetPlane else null
         pendingTap.getAndSet(null)?.let {
@@ -189,7 +207,7 @@ class ArRenderer(
             else {
                 val tapped=planeHit(frame,it.first,it.second,false)
                 val tappedPlane=(tapped?.trackable as? Plane)?.let { p -> root(p) }
-                if(stable && tappedPlane!=null && tappedPlane==targetPlane &&
+                if(stable && tappedPlane!=null && tappedPlane==targetPlane && semanticAllows(tapped,target,semantic) &&
                     ScanRules.canApply(mode,target,tappedPlane in paints,selected!=null,objects.size,paints.size)) {
                     handleTap(frame,it.first,it.second,tapped)
                 } else notify("Aim at the surface until the center target turns green")
@@ -209,11 +227,11 @@ class ArRenderer(
         val previewPlane=if(!capture && preview && stable && mode==EditMode.PAINT && (targetPlane!=null && (targetPlane in paints || paints.size<TransformLimits.MAX_PAINTS))) targetPlane else null
         for((plane,style) in paints) if(plane.trackingState==TrackingState.TRACKING && plane!=previewPlane) {
             plane.centerPose.toMatrix(model,0)
-            gpu.paint(view,model,plane.polygon,style)
+            gpu.paint(view,model,plane.polygon,style,SemanticRules.requiredClass(targetKind(plane)))
         }
         if(previewPlane!=null) {
             previewPlane.centerPose.toMatrix(model,0)
-            gpu.paint(view,model,previewPlane.polygon,finish)
+            gpu.paint(view,model,previewPlane.polygon,finish,SemanticRules.requiredClass(targetKind(previewPlane)))
         }
         for(item in objects) if(item.anchor.trackingState==TrackingState.TRACKING) {
             matrix(item,model); gpu.objectMesh(view,model,item.mesh,item===selected)
@@ -230,13 +248,20 @@ class ArRenderer(
         val ready=stable && eligible
         val stage=if(ready || mode==EditMode.SELECT) ScanStage.READY else ScanStage.SCANNING
         val depth=if(gpu.hasDepth) DepthStatus.ACTIVE else if(depthEnabled) DepthStatus.WARMING_UP else DepthStatus.NOT_SUPPORTED
-        val stabilizing=eligible && !stable
-        val detail=if(stabilizing) "Hold steady to lock the surface" else
+        val stabilizing=eligible && aiAccept && !stable
+        val detail=if(aiEnabled && mode==EditMode.PAINT && semantic==null) "Hold still for AI wall/floor analysis; paint paused"
+        else if(aiEnabled && mode==EditMode.PAINT && center!=null && !aiAccept) "AI rejected target: aim at a clear wall or floor, not an object"
+        else if(stabilizing) "Hold steady to lock the surface" else
             ScanRules.guidance(mode,target,ready,selected!=null,painted,objects.size,paints.size)
         report(ScanStatus(stage,detail,mode,wallCount,upCount,objects.size,depth,target,painted,ready,currentNotice(),
-            stabilizing,history.isNotEmpty(),selected!=null,((center?.distance ?: 0f)*10).toInt()*10))
+            stabilizing,history.isNotEmpty(),selected!=null,((center?.distance ?: 0f)*10).toInt()*10,
+            if(aiEnabled) segmenter.status(semantic) else "AI off · geometry only"))
         // Save only the edited camera scene, not the diagnostic outlines.
-        if(capture) { capture=false; takeSnapshot() }
+        if(capture) {
+            capture=false
+            if(aiEnabled && semantic==null && paints.isNotEmpty()) notify("Wait for AI before saving the painted scene")
+            else takeSnapshot()
+        }
         if(guides) {
             for(plane in planes) {
                 plane.centerPose.toMatrix(model,0)
@@ -254,6 +279,11 @@ class ArRenderer(
         private val UPWARD_GUIDE=floatArrayOf(.94f,.70f,.29f)
         private val READY_GUIDE=floatArrayOf(.25f,1f,.61f)
         private val WAIT_GUIDE=floatArrayOf(1f,.48f,.28f)
+    }
+    private fun semanticAllows(hit:HitResult?,target:ScanTarget,mask:IndoorMask?):Boolean {
+        if(!aiEnabled || mode!=EditMode.PAINT) return true
+        val pose=hit?.hitPose ?: return false
+        return mask?.allows(pose.tx(),pose.ty(),pose.tz(),SemanticRules.requiredClass(target))==true
     }
     private fun targetKind(plane:Plane?):ScanTarget = when(plane?.type) {
         Plane.Type.VERTICAL -> ScanTarget.WALL

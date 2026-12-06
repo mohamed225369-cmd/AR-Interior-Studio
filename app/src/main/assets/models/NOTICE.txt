@@ -1,0 +1,9 @@
+Indoor semantic segmentation model
+DeepLabV3 MobileNetV2 ADE20K, TensorFlow model zoo checkpoint
+mobilenetv2_ade20k_train, 2018-12-03.
+Mobile TFLite conversion: Sayak Paul (spsayakpaul), version 2.
+https://www.kaggle.com/models/spsayakpaul/deeplabv3-mobilenetv2/tfLite/ade20k/2
+https://github.com/tensorflow/models/blob/master/research/deeplab/g3doc/model_zoo.md
+https://github.com/tensorflow/tfhub.dev/blob/master/assets/docs/sayakpaul/deeplabv3-mobilenetv2-ade20k/1/default/lite/2.md
+ADE20K labels: https://github.com/CSAILVision/sceneparsing
+The model is not trained by this project. Review upstream model and dataset terms before commercial distribution.

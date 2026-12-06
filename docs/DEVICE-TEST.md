@@ -34,3 +34,9 @@ Next engineering milestones: semantic indoor wall masks + temporal reprojection,
 
 ## v0.4.0
 Test Paint/Furniture tabs, custom color, opacity, preview, undo, and update flow. Verify target lock resets when moving across surfaces. Test foreground furniture and doorways, depth unavailable, paint spill and tracking in different lighting. Confirm saved photo excludes preview and guides. Compare task time, false hits, FPS and spill against v0.3.0 on A55; no measured accuracy claimed.
+
+## v0.5.0 semantic paint device tests
+- Install signed release, turn network off, confirm AI model initializes and processes frames without a separate download. On A55, record inference milliseconds and camera FPS in typical rooms.
+- Aim at wall beside window/door/sofa/painting; confirm AI paint only affects predicted wall pixels. Aim at floor next to rug, confirm non-floor excluded. Test mistaken or uncertain classes and low light.
+- Move quickly and across corners; stale masks must be rejected and paint paused, then recover on a stable view. Check same wall from both orientations and distances; confirm correct crop/rotation alignment. Disable/enable AI precision to verify explicit geometry fallback. Check save, undo, and furniture placement unaffected.
+- CI smoke test validates tensors/labels and invokes real model; device accuracy and latency still require physical verification. Benchmark against geometry-only on the same scene.
