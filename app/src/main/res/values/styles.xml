@@ -1,10 +1,19 @@
 <resources>
-    <style name="StudioTheme" parent="android:style/Theme.Material.NoActionBar">
+    <style name="StudioTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#8FE3C5</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:statusBarColor">#14201E</item>
-        <item name="android:navigationBarColor">#14201E</item>
-        <item name="android:windowBackground">#14201E</item>
+        <item name="android:colorAccent">#515E3D</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">#F7F5EF</item>
+        <item name="android:navigationBarColor">#F7F5EF</item>
+        <item name="android:windowBackground">#F7F5EF</item>
+    </style>
+    <style name="AtelierLightDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#515E3D</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+    <style name="AtelierDarkDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#B8C49B</item>
+        <item name="android:fontFamily">sans</item>
     </style>
 </resources>

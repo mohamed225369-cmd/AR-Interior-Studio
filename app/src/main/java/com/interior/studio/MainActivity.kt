@@ -4,6 +4,13 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ContentValues
+import android.content.res.Configuration
+import android.view.ContextThemeWrapper
+import android.text.TextUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.interior.studio.ui.*
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -48,17 +55,37 @@ class MainActivity:Activity() {
     private lateinit var progress:ProgressBar
     private var guidesEnabled=false
     private var previewEnabled=false
-    private var selectedFinish="Sage"
-    private var currentFinish=SurfaceFinish(floatArrayOf(.55f,.70f,.59f))
-    private lateinit var paintTab:Button
-    private lateinit var furnitureTab:Button
+    private var selectedFinish="Sage Green"
+    private var currentFinish=SurfaceFinish(floatArrayOf(140/255f,166/255f,144/255f))
+    private var savedPaintName=selectedFinish
+    private var savedPaint=currentFinish
+    private var savedMaterialName="Oak wood"
+    private var savedMaterial=SurfaceFinish(floatArrayOf(.65f,.42f,.24f),Finish.WOOD)
+    private var activeTool=AtelierTool.PAINT
+    private val paintTools:Boolean get()=activeTool!=AtelierTool.FURNITURE
+    private val tabs=LinkedHashMap<AtelierTool,Button>()
+    private val swatches=LinkedHashMap<ImageButton,Pair<String,Int>>()
+    private val materialSamples=LinkedHashMap<ImageButton,Finish>()
     private lateinit var toolPanel:LinearLayout
-    private lateinit var toolCaption:TextView
+    private lateinit var toolScroll:CappedToolScroll
+    private lateinit var sheetGrip:ImageButton
+    private lateinit var finishName:TextView
+    private lateinit var finishMeta:TextView
+    private lateinit var finishSample:View
+    private lateinit var opacityValue:TextView
+    private lateinit var opacitySlider:SeekBar
     private lateinit var updateRow:LinearLayout
     private lateinit var undoButton:Button
     private lateinit var previewButton:Button
-    private var paintTools=true
-    private val swatches=LinkedHashMap<Button,Pair<String,Int>>()
+    private lateinit var root:FrameLayout
+    private lateinit var chrome:FrameLayout
+    private var appearance=Appearance.SYSTEM
+    private var palette=AtelierPalette.Light
+    private var diagnostics=false
+    private var collapsed=false
+    private var lastScan:ScanStatus?=null
+    private data class BootState(val title:String,val detail:String,val busy:Boolean)
+    private var bootState=BootState("Preparing AR…","Starting camera…",true)
     private lateinit var controls:LinearLayout
     private lateinit var retry:Button
     private lateinit var updater:AppUpdater
@@ -71,13 +98,14 @@ class MainActivity:Activity() {
     private var running=false
     private var startedOnce=false
     private val worker=Executors.newSingleThreadExecutor()
-    private val dark=Color.rgb(21,29,28)
-    private val accent=Color.rgb(174,230,204)
-    private val muted=Color.rgb(170,185,180)
-    private val panelColor=Color.argb(237,21,29,28)
+    private val accent:Int get()=palette.accent
+    private val muted:Int get()=palette.muted
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs=getSharedPreferences("atelier",MODE_PRIVATE)
+        appearance=Appearance.fromSaved(prefs.getString("appearance",null))
+        palette=AtelierPalette.resolve(appearance.dark(isSystemDark()))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         renderer=ArRenderer(this,{ windowManager.defaultDisplay.rotation },
             { readout -> runOnUiThread { if(running && !isDestroyed) showScan(readout) } },
@@ -93,223 +121,438 @@ class MainActivity:Activity() {
                 true
             }
         }
-        val root=FrameLayout(this)
+        root=FrameLayout(this)
         root.addView(surface,FrameLayout.LayoutParams(-1,-1))
+        chrome=FrameLayout(this)
+        root.addView(chrome,FrameLayout.LayoutParams(-1,-1))
+        updater=AppUpdater(this) { value -> runOnUiThread { if(!isDestroyed && ::updateRow.isInitialized) showUpdate(value) } }
+        buildChrome()
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v,insets ->
+            val safe=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(safe.left,safe.top,safe.right,safe.bottom)
+            insets
+        }
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    private fun isSystemDark()=(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES
+    private fun themedContext()=ContextThemeWrapper(this,if(palette.isDark) R.style.AtelierDarkDialog else R.style.AtelierLightDialog)
+    private fun dialog()=AlertDialog.Builder(themedContext())
+    override fun onConfigurationChanged(newConfig:Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if(appearance==Appearance.SYSTEM) changeAppearance(Appearance.SYSTEM)
+    }
+    @Suppress("DEPRECATION")
+    private fun syncSystemBars() {
+        root.setBackgroundColor(palette.surface)
+        window.statusBarColor=palette.surface
+        window.navigationBarColor=palette.surface
+        WindowInsetsControllerCompat(window,window.decorView).apply {
+            isAppearanceLightStatusBars=!palette.isDark
+            isAppearanceLightNavigationBars=!palette.isDark
+        }
+    }
+    private fun changeAppearance(value:Appearance) {
+        appearance=value
+        getSharedPreferences("atelier",MODE_PRIVATE).edit().putString("appearance",value.name).apply()
+        val next=AtelierPalette.resolve(value.dark(isSystemDark()))
+        if(next!=palette) { palette=next; buildChrome() }
+    }
+    private fun chooseAppearance() {
+        val names=arrayOf("Follow system","Light","Dark")
+        dialog().setTitle("Appearance").setSingleChoiceItems(names,appearance.ordinal) { d,index ->
+            changeAppearance(Appearance.entries[index]); d.dismiss()
+        }.setNegativeButton("Cancel",null).show()
+    }
+    private fun rounded(color:Int,radius:Int,stroke:Int?=null)=GradientDrawable().apply {
+        setColor(color); cornerRadius=dp(radius).toFloat()
+        if(stroke!=null) setStroke(dp(1),stroke)
+    }
+    private fun topCorners(color:Int)=GradientDrawable().apply {
+        setColor(color)
+        val r=dp(24).toFloat()
+        cornerRadii=floatArrayOf(r,r,r,r,0f,0f,0f,0f)
+    }
+    private fun touchBackground(color:Int,radius:Int,selected:Boolean=false):RippleDrawable {
+        val states=android.graphics.drawable.StateListDrawable()
+        states.addState(intArrayOf(android.R.attr.state_focused),rounded(color,radius,palette.focus))
+        states.addState(intArrayOf(),rounded(color,radius,if(selected) palette.focus else null))
+        val ripple=if(palette.isDark) 0x24ffffff else 0x20000000
+        return RippleDrawable(ColorStateList.valueOf(ripple),states,null)
+    }
+    private fun textView(value:String,size:Float,color:Int,bold:Boolean=false)=TextView(this).apply {
+        text=value; textSize=size; setTextColor(color)
+        if(bold) typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+        includeFontPadding=false
+    }
+    private fun glyph(button:Button,kind:Glyph,color:Int,size:Int=19) {
+        button.setCompoundDrawablesRelativeWithIntrinsicBounds(AtelierGlyph(kind,color,dp(size)),null,null,null)
+        button.compoundDrawablePadding=dp(6)
+    }
+    private fun button(title:String,action:()->Unit)=Button(this).apply {
+        text=title; textSize=14f; isAllCaps=false; minHeight=dp(48); minimumHeight=dp(48)
+        minWidth=0; minimumWidth=0; setPadding(dp(12),0,dp(12),0)
+        gravity=Gravity.CENTER; maxLines=1; ellipsize=TextUtils.TruncateAt.END
+        typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+        setTextColor(palette.text); background=touchBackground(palette.raised,10)
+        layoutParams=LinearLayout.LayoutParams(-2,dp(48)).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
+        setOnClickListener { action() }
+    }
+    private fun primary(button:Button,kind:Glyph?=null) {
+        button.background=touchBackground(accent,10)
+        button.setTextColor(palette.onAccent)
+        if(kind!=null) glyph(button,kind,palette.onAccent)
+    }
+    private fun iconButton(kind:Glyph,label:String,action:()->Unit)=ImageButton(this).apply {
+        setImageDrawable(AtelierGlyph(kind,palette.text,dp(22)))
+        scaleType=ImageView.ScaleType.CENTER
+        background=touchBackground(palette.raised,10)
+        contentDescription=label
+        layoutParams=LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginStart=dp(6) }
+        setOnClickListener { action() }
+    }
+    private fun buildChrome() {
+        val retryVisible=::retry.isInitialized && retry.visibility==View.VISIBLE
+        val updateWasVisible=::updateRow.isInitialized && updateRow.visibility==View.VISIBLE
+        chrome.removeAllViews()
+        syncSystemBars()
         val top=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(10),dp(14),dp(10))
-            background=rounded(panelColor,22)
+            orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(8),dp(16),dp(10))
+            setBackgroundColor(palette.surface)
+            isClickable=true
         }
         val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
         val brand=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
-            addView(TextView(this@MainActivity).apply { text="Interior Studio"; textSize=17f; setTextColor(Color.WHITE); typeface=Typeface.DEFAULT_BOLD })
-            addView(TextView(this@MainActivity).apply { text="LIVE DESIGN  ·  v"+BuildConfig.VERSION_NAME; textSize=10f; setTextColor(muted); letterSpacing=.06f })
+            addView(textView("AR Interior Studio",21f,palette.text).apply {
+                typeface=Typeface.create("serif",Typeface.NORMAL); maxLines=1; ellipsize=TextUtils.TruncateAt.END
+            })
+            addView(textView("Atelier  ·  v"+BuildConfig.VERSION_NAME,12f,muted).apply { setPadding(0,dp(4),0,0) })
         }
         header.addView(brand,LinearLayout.LayoutParams(0,-2,1f))
-        header.addView(button("⋯") { showStudioMenu() }.apply { contentDescription="Studio menu"; textSize=23f; minWidth=dp(48) })
+        header.addView(iconButton(Glyph.CAMERA,"Save photo") { edit { requestSnapshot() } })
+        header.addView(iconButton(Glyph.MORE,"Studio settings") { showStudioMenu() })
         top.addView(header)
-        val stageRow=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL; orientation=LinearLayout.HORIZONTAL }
+        val hairline=View(this).apply { setBackgroundColor(palette.line) }
+        top.addView(hairline,LinearLayout.LayoutParams(-1,dp(1)).apply { topMargin=dp(8); bottomMargin=dp(8) })
+        val stageRow=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply {
-            isIndeterminate=true; contentDescription="AR initialization or scanning in progress"
+            isIndeterminate=true; indeterminateTintList=ColorStateList.valueOf(accent)
+            contentDescription="Camera or surface analysis in progress"
         }
-        stageRow.addView(progress,LinearLayout.LayoutParams(dp(20),dp(20)).apply { marginEnd=dp(8) })
-        phase=TextView(this).apply { text="Preparing AR…"; textSize=15f; typeface=Typeface.DEFAULT_BOLD; setTextColor(accent) }
+        stageRow.addView(progress,LinearLayout.LayoutParams(dp(16),dp(16)).apply { marginEnd=dp(8) })
+        phase=textView("Preparing AR…",14f,accent,true).apply { maxLines=1; ellipsize=TextUtils.TruncateAt.END }
         stageRow.addView(phase,LinearLayout.LayoutParams(0,-2,1f))
         top.addView(stageRow)
-        status=TextView(this).apply { text="Starting camera…"; textSize=13f; setTextColor(Color.WHITE); maxLines=3 }
+        status=textView("Starting camera…",12f,muted).apply { maxLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(0,dp(5),0,0) }
         top.addView(status)
-        telemetry=TextView(this).apply { text="Walls —  •  Surfaces —  •  Depth —"; textSize=11f; setTextColor(Color.rgb(201,215,210)) }
-        top.addView(telemetry)
-        aiText=TextView(this).apply { text="AI loading bundled model…"; textSize=11f; setTextColor(accent); maxLines=2 }
+        aiText=textView("AI loading bundled model…",12f,muted).apply { maxLines=2; setPadding(0,dp(4),0,0) }
         top.addView(aiText)
-        retry=button("Retry camera") { startAr() }.apply { visibility=View.GONE }
+        telemetry=textView("Walls — · Surfaces — · Depth —",12f,muted).apply { visibility=if(diagnostics) View.VISIBLE else View.GONE }
+        top.addView(telemetry)
+        retry=button("Retry camera") { startAr() }.apply { visibility=if(retryVisible) View.VISIBLE else View.GONE }
         top.addView(retry)
-        updateRow=LinearLayout(this).apply {
-            orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL
-        }
-        updateMessage=TextView(this).apply {
-            text="Checking app updates…"; textSize=11f; setTextColor(Color.rgb(201,215,210)); maxLines=3
-        }
+        updateRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        updateMessage=textView("Checking app updates…",12f,muted).apply { maxLines=3 }
         updateRow.addView(updateMessage,LinearLayout.LayoutParams(0,-2,1f))
         updateButton=button("Updates") { onUpdateClick() }
         updateRow.addView(updateButton)
         top.addView(updateRow)
-        updateRow.visibility=View.GONE
-        updater=AppUpdater(this) { value -> runOnUiThread { if(!isDestroyed) showUpdate(value) } }
-        root.addView(top,FrameLayout.LayoutParams(-1,-2,Gravity.TOP).apply { setMargins(dp(12),dp(12),dp(12),0) })
+        updateRow.visibility=if(updateWasVisible) View.VISIBLE else View.GONE
+        chrome.addView(top,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         aim=TextView(this).apply {
-            text="⊕"; textSize=36f; gravity=Gravity.CENTER; setTextColor(Color.rgb(255,196,92))
+            text="⊕"; textSize=32f; gravity=Gravity.CENTER
+            setTextColor(0xffffe0a7.toInt())
             contentDescription="Center target"; visibility=View.INVISIBLE
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setShadowLayer(dp(3).toFloat(),0f,0f,Color.BLACK)
         }
-        root.addView(aim,FrameLayout.LayoutParams(dp(54),dp(54),Gravity.CENTER))
+        chrome.addView(aim,FrameLayout.LayoutParams(dp(52),dp(52),Gravity.CENTER))
         controls=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(8),dp(10),dp(10))
-            background=rounded(panelColor,24)
+            orientation=LinearLayout.VERTICAL
+            setPadding(dp(12),dp(2),dp(12),dp(8))
+            background=topCorners(palette.surface)
+            isClickable=true
+            elevation=dp(3).toFloat()
         }
-        val tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-        paintTab=button("Paint") { switchTools(true) }
-        furnitureTab=button("Furniture") { switchTools(false) }
-        for(tab in listOf(paintTab,furnitureTab)) {
-            tab.layoutParams=LinearLayout.LayoutParams(0,dp(48),1f).apply { setMargins(dp(3),dp(2),dp(3),dp(2)) }
-            tabs.addView(tab)
+        sheetGrip=ImageButton(this).apply {
+            setImageDrawable(AtelierGlyph(Glyph.GRIP,muted,dp(30)))
+            scaleType=ImageView.ScaleType.CENTER
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription=if(collapsed) "Expand tools" else "Collapse tools"
+            setOnClickListener { collapsed=!collapsed; updateCollapse(this) }
         }
-        controls.addView(tabs)
-        toolCaption=TextView(this).apply { textSize=12f; setTextColor(muted); setPadding(dp(7),dp(6),dp(7),0); maxLines=1 }
-        controls.addView(toolCaption)
-        toolPanel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-        controls.addView(toolPanel)
-        val actionRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-        undoButton=button("Undo") { edit { undoPaint() } }.apply { isEnabled=false; alpha=.45f }
+        controls.addView(sheetGrip,LinearLayout.LayoutParams(dp(72),dp(48)).apply { gravity=Gravity.CENTER })
+        val tabStrip=LinearLayout(this).apply {
+            orientation=LinearLayout.HORIZONTAL; setPadding(dp(2),dp(2),dp(2),dp(2)); background=rounded(palette.raised,13)
+        }
+        tabs.clear()
+        for((tool,title) in listOf(AtelierTool.PAINT to "Paint",AtelierTool.MATERIAL to "Material",AtelierTool.FURNITURE to "Furniture")) {
+            val b=button(title) { switchTools(tool) }.apply {
+                textSize=12f; setPadding(dp(5),0,dp(5),0)
+                layoutParams=LinearLayout.LayoutParams(0,dp(48),1f).apply { setMargins(dp(2),0,dp(2),0) }
+            }
+            tabs[tool]=b; tabStrip.addView(b)
+        }
+        controls.addView(tabStrip)
+        toolPanel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(0,dp(8),0,dp(4)) }
+        toolScroll=CappedToolScroll(this).apply {
+            isFillViewport=false; isVerticalScrollBarEnabled=true
+            addView(toolPanel,FrameLayout.LayoutParams(-1,-2))
+        }
+        controls.addView(toolScroll)
+        val actionRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(0,dp(4),0,0) }
+        undoButton=button("Undo") { edit { undoPaint() } }.apply {
+            glyph(this,Glyph.UNDO,palette.text); isEnabled=false; alpha=.45f
+            layoutParams=LinearLayout.LayoutParams(-2,dp(52)).apply { setMargins(0,0,dp(8),0) }
+        }
         actionRow.addView(undoButton)
         applyButton=button("Aim at a surface") { edit { applyAtAim() } }.apply {
-            isEnabled=false; alpha=.48f; setTextColor(dark); background=touchBackground(accent,16)
-            textSize=14f
-            layoutParams=LinearLayout.LayoutParams(0,dp(52),1f).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
+            isEnabled=false; alpha=.48f; primary(this,Glyph.CHECK)
+            layoutParams=LinearLayout.LayoutParams(0,dp(52),1f)
         }
         actionRow.addView(applyButton)
-        previewButton=button("Preview off") {
-            previewEnabled=!previewEnabled
-            val enabled=previewEnabled
-            previewButton.text=if(enabled) "Preview on" else "Preview off"
-            if(running) edit { setPreview(enabled) }
-        }
-        actionRow.addView(previewButton)
         controls.addView(actionRow)
         renderToolPanel()
-        root.addView(controls,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM).apply { setMargins(dp(8),0,dp(8),dp(10)) })
-        root.setOnApplyWindowInsetsListener { v,insets ->
-            @Suppress("DEPRECATION")
-            v.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
-            insets
+        updateCollapse(sheetGrip)
+        chrome.addView(controls,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        if(running && lastScan!=null) showScan(lastScan!!) else {
+            val b=bootState; boot(b.title,b.detail,b.busy)
         }
-        setContentView(root)
+        if(retryVisible) retry.visibility=View.VISIBLE
+        showUpdate(updater.state)
     }
-    private fun rounded(color:Int,radius:Int)=GradientDrawable().apply { setColor(color); cornerRadius=dp(radius).toFloat() }
-    private fun touchBackground(color:Int,radius:Int,selected:Boolean=false)=RippleDrawable(
-        ColorStateList.valueOf(Color.argb(35,255,255,255)),
-        rounded(color,radius).apply { if(selected) setStroke(dp(2),Color.WHITE) },null)
-    private fun button(title:String,action:()->Unit)=Button(this).apply {
-        text=title; textSize=12f; isAllCaps=false; minHeight=dp(48); minimumHeight=dp(48)
-        minWidth=0; minimumWidth=0; setPadding(dp(11),0,dp(11),0)
-        setTextColor(Color.WHITE); background=touchBackground(Color.rgb(44,57,54),14)
-        layoutParams=LinearLayout.LayoutParams(-2,dp(48)).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }
-        setOnClickListener { action() }
+    private fun updateCollapse(grip:ImageButton) {
+        toolScroll.visibility=if(collapsed) View.GONE else View.VISIBLE
+        grip.contentDescription=if(collapsed) "Expand tools" else "Collapse tools"
     }
     private fun row(content:LinearLayout.()->Unit) {
-        val strip=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; content() }
-        toolPanel.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; addView(strip) })
+        val strip=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; content() }
+        toolPanel.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled=false; clipToPadding=false
+            addView(strip,FrameLayout.LayoutParams(-2,-2))
+        })
     }
-    private fun switchTools(paint:Boolean) {
-        if(paintTools==paint) return
-        paintTools=paint; renderToolPanel()
+    private fun section(title:String,actionTitle:String?=null,action:(()->Unit)?=null) {
+        val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(0,dp(6),0,dp(2)) }
+        line.addView(textView(title,14f,palette.text,true),LinearLayout.LayoutParams(0,-2,1f))
+        if(actionTitle!=null && action!=null) line.addView(button(actionTitle,action).apply { textSize=12f; background=touchBackground(palette.surface,8); setTextColor(accent) })
+        toolPanel.addView(line)
+    }
+    private fun switchTools(tool:AtelierTool) {
+        if(activeTool==tool) return
+        activeTool=tool
+        if(tool==AtelierTool.PAINT) { selectedFinish=savedPaintName; currentFinish=savedPaint }
+        if(tool==AtelierTool.MATERIAL) { selectedFinish=savedMaterialName; currentFinish=savedMaterial }
+        collapsed=false
+        renderToolPanel()
+        updateCollapse(sheetGrip)
         val style=currentFinish
-        if(running) changeMode { if(paint) setFinish(style) else setMode(EditMode.SELECT) }
+        if(running) changeMode { if(tool!=AtelierTool.FURNITURE) setFinish(style) else setMode(EditMode.SELECT) }
     }
     private fun renderToolPanel() {
-        toolPanel.removeAllViews(); swatches.clear()
-        paintTab.background=touchBackground(if(paintTools) accent else Color.rgb(44,57,54),14)
-        furnitureTab.background=touchBackground(if(!paintTools) accent else Color.rgb(44,57,54),14)
-        paintTab.setTextColor(if(paintTools) dark else Color.WHITE)
-        furnitureTab.setTextColor(if(!paintTools) dark else Color.WHITE)
-        paintTab.isSelected=paintTools; furnitureTab.isSelected=!paintTools
+        toolPanel.removeAllViews(); swatches.clear(); materialSamples.clear()
+        for((tool,b) in tabs) {
+            val selected=tool==activeTool
+            val fg=if(selected) palette.onAccent else palette.text
+            b.background=touchBackground(if(selected) accent else palette.raised,10)
+            b.setTextColor(fg); b.isSelected=selected
+            glyph(b,when(tool) {
+                AtelierTool.PAINT -> Glyph.PAINT
+                AtelierTool.MATERIAL -> Glyph.MATERIAL
+                AtelierTool.FURNITURE -> Glyph.FURNITURE
+            },fg,17)
+            b.contentDescription=b.text.toString()+if(selected) ", selected" else ""
+        }
         undoButton.visibility=if(paintTools) View.VISIBLE else View.GONE
-        previewButton.visibility=if(paintTools) View.VISIBLE else View.GONE
         if(paintTools) {
-            row {
-                swatch("Sage",floatArrayOf(.55f,.70f,.59f))
-                swatch("Sand",floatArrayOf(.84f,.71f,.54f))
-                swatch("White",floatArrayOf(.91f,.92f,.89f))
-                swatch("Blue",floatArrayOf(.35f,.53f,.76f))
-                swatch("Rose",floatArrayOf(.78f,.51f,.49f))
-                swatch("Charcoal",floatArrayOf(.25f,.28f,.28f))
-                addView(button("Custom +") { customColor() })
+            val detail=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
+            finishSample=View(this)
+            detail.addView(finishSample,LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginEnd=dp(12) })
+            val words=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+            finishName=textView(selectedFinish,17f,palette.text,true).apply { maxLines=1; ellipsize=TextUtils.TruncateAt.END }
+            finishMeta=textView("",12f,muted).apply { setPadding(0,dp(5),0,0) }
+            words.addView(finishName); words.addView(finishMeta)
+            detail.addView(words,LinearLayout.LayoutParams(0,-2,1f))
+            previewButton=button(if(previewEnabled) "Preview on" else "Preview") {
+                previewEnabled=!previewEnabled
+                previewButton.text=if(previewEnabled) "Preview on" else "Preview"
+                previewButton.isSelected=previewEnabled
+                val enabled=previewEnabled
+                if(running) edit { setPreview(enabled) }
+            }.apply {
+                textSize=12f; glyph(this,Glyph.PREVIEW,palette.text,18); isSelected=previewEnabled
             }
-            row {
-                addView(button("Wood") { pickFinish("Wood",SurfaceFinish(floatArrayOf(.65f,.42f,.24f),Finish.WOOD,currentFinish.opacity)) })
-                addView(button("Tile") { pickFinish("Tile",SurfaceFinish(floatArrayOf(.76f,.77f,.72f),Finish.TILE,currentFinish.opacity)) })
-                addView(button("Opacity") { opacityDialog() })
-                addView(button("Erase") { changeMode { setMode(EditMode.ERASE_PAINT) } })
+            detail.addView(previewButton)
+            toolPanel.addView(detail)
+            val opacityRow=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
+            opacityRow.addView(textView("Opacity",14f,palette.text))
+            opacitySlider=SeekBar(this).apply {
+                max=85; progress=(currentFinish.opacity*100).toInt()-15
+                progressTintList=ColorStateList.valueOf(accent)
+                thumbTintList=ColorStateList.valueOf(accent)
+                progressBackgroundTintList=ColorStateList.valueOf(palette.line)
+                contentDescription="Finish opacity"
             }
+            opacityRow.addView(opacitySlider,LinearLayout.LayoutParams(0,dp(48),1f))
+            opacityValue=textView("",13f,palette.text,true).apply { gravity=Gravity.END }
+            opacityRow.addView(opacityValue,LinearLayout.LayoutParams(dp(44),-2))
+            toolPanel.addView(opacityRow)
+            opacitySlider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean) {
+                    opacityValue.text=(value+15).toString()+"%"
+                    if(fromUser) {
+                        currentFinish=currentFinish.copy(opacity=(value+15)/100f)
+                        rememberFinish()
+                        val style=currentFinish
+                        if(running) edit { setFinish(style) }
+                    }
+                }
+                override fun onStartTrackingTouch(bar:SeekBar?) {}
+                override fun onStopTrackingTouch(bar:SeekBar?) {
+                    if(running) { val style=currentFinish; changeMode { setFinish(style) } }
+                }
+            })
+            if(activeTool==AtelierTool.PAINT) {
+                section("Curated colors","Custom +") { customColor() }
+                row {
+                    swatch("Limestone",0xffe5dfd2.toInt())
+                    swatch("Sand",0xffcbb79b.toInt())
+                    swatch("Sage Green",0xff8ca690.toInt())
+                    swatch("Slate Blue",0xff7892a3.toInt())
+                    swatch("Terracotta",0xffb77a68.toInt())
+                    swatch("Warm Gray",0xff7e7b73.toInt())
+                    swatch("Charcoal",0xff424745.toInt())
+                }
+                section("Wall materials")
+                materialsRow()
+            } else {
+                section("Wall materials")
+                materialsRow()
+                toolPanel.addView(textView("Procedural finishes · preview in the live room.",12f,muted).apply { setPadding(0,dp(8),0,dp(8)) })
+            }
+            val erase=button("Erase finish") { changeMode { setMode(EditMode.ERASE_PAINT) } }.apply {
+                setTextColor(palette.text); background=touchBackground(palette.surface,8)
+            }
+            toolPanel.addView(erase)
+            refreshSwatches()
         } else {
+            section("Furniture","Import OBJ") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="*/*"; addCategory(Intent.CATEGORY_OPENABLE) },102)
+            }
             row {
                 for(kind in Furniture.entries) addView(button(kind.name.lowercase().replaceFirstChar { it.uppercase() }) { changeMode { choose(kind) } })
-                addView(button("Import OBJ") {
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="*/*"; addCategory(Intent.CATEGORY_OPENABLE) },102)
-                })
             }
+            section("Position & size")
             row {
                 addView(button("Select") { changeMode { setMode(EditMode.SELECT) } })
                 addView(button("Next") { changeMode { next() } })
                 addView(button("Move") { changeMode { setMode(EditMode.MOVE) } })
-                addView(button("↶ 15°") { edit { rotate(-15f) } })
-                addView(button("↷ 15°") { edit { rotate(15f) } })
-                addView(button("− Size") { edit { scale(.9f) } })
-                addView(button("+ Size") { edit { scale(1.1f) } })
+                addView(button("Rotate −15°") { edit { rotate(-15f) } })
+                addView(button("Rotate +15°") { edit { rotate(15f) } })
+                addView(button("Smaller") { edit { scale(.9f) } })
+                addView(button("Larger") { edit { scale(1.1f) } })
                 addView(button("Delete") { edit { delete() } })
             }
         }
-        refreshSwatches()
     }
-    private fun LinearLayout.swatch(name:String,rgb:FloatArray) {
-        val color=Color.rgb((rgb[0]*255).toInt(),(rgb[1]*255).toInt(),(rgb[2]*255).toInt())
-        val chip=button(name) { pickFinish(name,SurfaceFinish(rgb,opacity=currentFinish.opacity)) }
+    private fun materialsRow() {
+        row {
+            materialTile("Oak wood",Finish.WOOD,floatArrayOf(.65f,.42f,.24f))
+            materialTile("Stone tile",Finish.TILE,floatArrayOf(.76f,.77f,.72f))
+        }
+    }
+    private fun LinearLayout.materialTile(name:String,kind:Finish,rgb:FloatArray) {
+        val tile=LinearLayout(this@MainActivity).apply { orientation=LinearLayout.VERTICAL; setPadding(0,0,dp(8),0) }
+        val image=ImageButton(this@MainActivity).apply {
+            scaleType=ImageView.ScaleType.FIT_XY; setPadding(0,0,0,0)
+            background=touchBackground(palette.raised,9)
+            contentDescription=name
+            setOnClickListener {
+                if(activeTool!=AtelierTool.MATERIAL) switchTools(AtelierTool.MATERIAL)
+                pickFinish(name,SurfaceFinish(rgb,kind,currentFinish.opacity))
+            }
+        }
+        materialSamples[image]=kind
+        tile.addView(image,LinearLayout.LayoutParams(dp(108),dp(62)))
+        tile.addView(textView(name,12f,palette.text).apply { setPadding(0,dp(5),0,dp(4)) })
+        addView(tile)
+    }
+    private fun LinearLayout.swatch(name:String,color:Int) {
+        val chip=ImageButton(this@MainActivity).apply {
+            scaleType=ImageView.ScaleType.CENTER; setPadding(0,0,0,0)
+            layoutParams=LinearLayout.LayoutParams(dp(52),dp(52)).apply { marginEnd=dp(8) }
+            setOnClickListener {
+                pickFinish(name,SurfaceFinish(floatArrayOf(Color.red(color)/255f,Color.green(color)/255f,Color.blue(color)/255f),opacity=currentFinish.opacity))
+            }
+        }
         swatches[chip]=name to color; addView(chip)
     }
+    private fun hexOf(finish:SurfaceFinish):String=String.format(java.util.Locale.ROOT,"#%02X%02X%02X",
+        (finish.rgb[0]*255+.5f).toInt(),(finish.rgb[1]*255+.5f).toInt(),(finish.rgb[2]*255+.5f).toInt())
+    private fun colorOf(finish:SurfaceFinish)=Color.rgb(
+        (finish.rgb[0]*255+.5f).toInt(),(finish.rgb[1]*255+.5f).toInt(),(finish.rgb[2]*255+.5f).toInt())
     private fun refreshSwatches() {
+        if(!paintTools) return
         for((chip,entry) in swatches) {
-            val selected=selectedFinish==entry.first
-            chip.background=touchBackground(entry.second,14,selected)
-            chip.setTextColor(if(Color.luminance(entry.second)>.36f) dark else Color.WHITE)
+            val selected=currentFinish.finish==Finish.COLOR && colorOf(currentFinish)==entry.second
+            val color=entry.second
+            val check=if(AtelierPalette.contrast(Color.BLACK,color)>AtelierPalette.contrast(Color.WHITE,color)) Color.BLACK else Color.WHITE
+            chip.background=touchBackground(color,9,selected)
+            chip.setImageDrawable(if(selected) AtelierGlyph(Glyph.CHECK,check,dp(25)) else null)
             chip.isSelected=selected
             chip.contentDescription=entry.first+if(selected) ", selected" else ""
         }
-        toolCaption.text=if(paintTools) "FINISH  ·  "+selectedFinish+"  ·  "+(currentFinish.opacity*100).toInt()+"%" else "CHOOSE OR EDIT FURNITURE"
+        for((image,kind) in materialSamples) {
+            val selected=currentFinish.finish==kind
+            image.setImageDrawable(FinishSample(kind,palette.focus,selected))
+            image.isSelected=selected
+            image.contentDescription=(if(kind==Finish.WOOD) "Oak wood" else "Stone tile")+if(selected) ", selected" else ""
+        }
+        finishName.text=selectedFinish
+        finishMeta.text=if(currentFinish.finish==Finish.COLOR) hexOf(currentFinish) else "Procedural material"
+        finishSample.background=if(currentFinish.finish==Finish.COLOR) rounded(colorOf(currentFinish),9,palette.line)
+            else FinishSample(currentFinish.finish,palette.line,false)
+        opacityValue.text=(currentFinish.opacity*100+.5f).toInt().toString()+"%"
+        opacitySlider.progress=(currentFinish.opacity*100+.5f).toInt()-15
+    }
+    private fun rememberFinish() {
+        if(activeTool==AtelierTool.PAINT) { savedPaintName=selectedFinish; savedPaint=currentFinish }
+        else if(activeTool==AtelierTool.MATERIAL) { savedMaterialName=selectedFinish; savedMaterial=currentFinish }
     }
     private fun customColor() {
-        val input=EditText(this).apply {
-            setSingleLine(); hint="#8FAF96"
-            setText(String.format(java.util.Locale.ROOT,"#%02X%02X%02X",(currentFinish.rgb[0]*255).toInt(),(currentFinish.rgb[1]*255).toInt(),(currentFinish.rgb[2]*255).toInt()))
-        }
-        val dialog=AlertDialog.Builder(this).setTitle("Custom paint color").setMessage("Enter a six-digit HEX color, for example #D9CDBD.")
-            .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Use color",null).create()
+        val input=EditText(themedContext()).apply { setSingleLine(); textSize=16f; hint="#8CA690"; setText(hexOf(currentFinish)) }
+        val body=LinearLayout(this).apply { setPadding(dp(24),dp(8),dp(24),0); addView(input,LinearLayout.LayoutParams(-1,-2)) }
+        val dialog=dialog().setTitle("Custom paint color").setMessage("Enter a six-digit HEX color.")
+            .setView(body).setNegativeButton("Cancel",null).setPositiveButton("Use color",null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val hex=input.text.toString().trim().removePrefix("#")
                 if(!hex.matches(Regex("[0-9a-fA-F]{6}"))) { input.error="Use six hexadecimal digits"; return@setOnClickListener }
                 val c=Color.parseColor("#"+hex)
-                pickFinish("#"+hex.uppercase(java.util.Locale.ROOT),SurfaceFinish(floatArrayOf(Color.red(c)/255f,Color.green(c)/255f,Color.blue(c)/255f),opacity=currentFinish.opacity))
+                pickFinish("Custom color",SurfaceFinish(floatArrayOf(Color.red(c)/255f,Color.green(c)/255f,Color.blue(c)/255f),opacity=currentFinish.opacity))
                 dialog.dismiss()
             }
         }
         dialog.show()
     }
-    private fun opacityDialog() {
-        val slider=SeekBar(this).apply { max=85; progress=(currentFinish.opacity*100).toInt()-15 }
-        val amount=TextView(this).apply { text=(slider.progress+15).toString()+"%"; textSize=16f; setPadding(dp(20),dp(6),dp(20),0) }
-        val layout=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(8),dp(16),0); addView(amount); addView(slider) }
-        slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean) { amount.text=(value+15).toString()+"%" }
-            override fun onStartTrackingTouch(bar:SeekBar?) {}
-            override fun onStopTrackingTouch(bar:SeekBar?) {}
-        })
-        AlertDialog.Builder(this).setTitle("Finish opacity").setView(layout).setNegativeButton("Cancel",null)
-            .setPositiveButton("Apply") { _,_-> pickFinish(selectedFinish,currentFinish.copy(opacity=(slider.progress+15)/100f)) }.show()
-    }
     private fun showStudioMenu() {
-        val actions=arrayOf("Save photo",if(guidesEnabled) "Hide scan outlines" else "Show scan outlines","Check for updates","Reset scene","How to use",if(aiEnabled) "AI precision: on" else "AI precision: off")
-        AlertDialog.Builder(this).setTitle("Studio").setItems(actions) { _,which ->
+        val actions=arrayOf("Appearance",if(diagnostics) "Hide scan details" else "Show scan details",
+            if(guidesEnabled) "Hide scan outlines" else "Show scan outlines",
+            "Check for updates","Reset scene","How to use",if(aiEnabled) "AI precision: on" else "AI precision: off")
+        dialog().setTitle("Studio").setItems(actions) { _,which ->
             when(which) {
-                0 -> edit { requestSnapshot() }
-                1 -> { guidesEnabled=!guidesEnabled; val enabled=guidesEnabled; if(running) edit { setGuides(enabled) } }
-                2 -> { updateRow.visibility=View.VISIBLE; updateMessage.text=updater.state.message; onUpdateClick() }
-                3 -> AlertDialog.Builder(this).setTitle("Reset the scene?").setMessage("All live edits will be removed.")
+                0 -> chooseAppearance()
+                1 -> { diagnostics=!diagnostics; telemetry.visibility=if(diagnostics) View.VISIBLE else View.GONE }
+                2 -> { guidesEnabled=!guidesEnabled; val enabled=guidesEnabled; if(running) edit { setGuides(enabled) } }
+                3 -> { updateRow.visibility=View.VISIBLE; updateMessage.text=updater.state.message; onUpdateClick() }
+                4 -> dialog().setTitle("Reset the scene?").setMessage("All live edits will be removed.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Reset") { _,_-> edit { clear() } }.show()
-                4 -> AlertDialog.Builder(this).setTitle("Design in three steps")
-                    .setMessage("Move slowly around room corners. Aim at a wall until the marker turns green. Select a color, optionally preview, then Apply. Undo reverses paint edits. Switch to Furniture to place objects. AI uses wall/floor pixel labels with ARCore and depth. Hold steady when AI is analyzing. Other objects are excluded when correctly recognized; switch AI precision off for geometry-only editing.")
+                5 -> dialog().setTitle("Design your room")
+                    .setMessage("Move slowly around room corners. Aim until the center marker turns green. Choose a color or material and Apply. Preview is temporary. Undo reverses paint edits. Use Furniture to place objects. AI and depth help exclude objects, but may make mistakes. Switch AI precision off for geometry-only editing.")
                     .setPositiveButton("Got it",null).show()
-                5 -> {
+                6 -> {
                     aiEnabled=!aiEnabled
                     val enabled=aiEnabled
                     aiText.text=if(enabled) "AI waiting for analysis" else "AI off · geometry only"
@@ -321,16 +564,17 @@ class MainActivity:Activity() {
     private fun changeMode(action:ArRenderer.()->Unit) {
         if(running) {
             applyButton.isEnabled=false; applyButton.alpha=.48f
-            aim.setTextColor(Color.rgb(255,196,92))
+            aim.setTextColor(0xffffe0a7.toInt())
         }
         edit { action(); resetStatus() }
     }
     private fun pickFinish(name:String,finish:SurfaceFinish) {
-        selectedFinish=name; currentFinish=finish; refreshSwatches()
+        selectedFinish=name; currentFinish=finish; rememberFinish(); refreshSwatches()
         if(running) changeMode { setFinish(finish) }
     }
     private fun boot(title:String,detail:String,busy:Boolean) {
-        phase.text=title; phase.setTextColor(if(busy) accent else Color.rgb(255,180,99))
+        bootState=BootState(title,detail,busy); lastScan=null
+        phase.text=title; phase.setTextColor(if(busy) accent else palette.warning)
         status.text=detail; telemetry.text="Walls —  •  Surfaces —  •  Depth —"
         aiText.text=if(aiEnabled) "AI loading bundled model…" else "AI off · geometry only"
         progress.visibility=if(busy) View.VISIBLE else View.GONE
@@ -338,6 +582,7 @@ class MainActivity:Activity() {
         applyButton.text="Not ready"; applyButton.isEnabled=false; applyButton.alpha=.48f
     }
     private fun showScan(value:ScanStatus) {
+        lastScan=value
         aiText.text=value.aiStatus
         phase.text=when(value.stage) {
             ScanStage.OPENING_CAMERA -> "Starting camera"
@@ -346,7 +591,7 @@ class MainActivity:Activity() {
             ScanStage.READY -> if(value.mode==EditMode.SELECT) "Select furniture" else if(value.target==ScanTarget.WALL) "Wall locked" else "Surface locked"
             ScanStage.ERROR -> "AR error"
         }
-        phase.setTextColor(if(value.canApply || value.stage==ScanStage.READY) accent else Color.rgb(255,196,92))
+        phase.setTextColor(if(value.canApply || value.stage==ScanStage.READY) accent else palette.warning)
         progress.visibility=if(value.scanning) View.VISIBLE else View.GONE
         val targetText=when(value.target) {
             ScanTarget.WALL -> "Wall-like surface"
@@ -365,14 +610,14 @@ class MainActivity:Activity() {
         undoButton.isEnabled=value.canUndo; undoButton.alpha=if(value.canUndo) 1f else .45f
         val showAim=value.stage==ScanStage.SCANNING || value.stage==ScanStage.READY || value.stage==ScanStage.TRACKING
         aim.visibility=if(showAim && value.mode!=EditMode.SELECT) View.VISIBLE else View.INVISIBLE
-        aim.setTextColor(if(value.canApply) accent else Color.rgb(255,196,92))
+        aim.setTextColor(if(value.canApply) 0xffd0e6ae.toInt() else 0xffffe0a7.toInt())
         aim.contentDescription=targetText
         applyButton.isEnabled=value.canApply
         applyButton.alpha=if(value.canApply) 1f else .48f
         applyButton.text=when {
             value.stage==ScanStage.ERROR -> "Not ready"
             value.mode==EditMode.SELECT -> "Select object"
-            value.canApply && value.mode==EditMode.PAINT -> "Apply "+selectedFinish
+            value.canApply && value.mode==EditMode.PAINT -> if(activeTool==AtelierTool.MATERIAL) "Apply material" else "Apply color"
             value.stabilizing -> "Hold steady…"
             value.canApply -> value.actionLabel
             else -> "Aim at a surface"
@@ -460,15 +705,15 @@ class MainActivity:Activity() {
             else -> "Check updates"
         }
         val emphasized=value.phase in setOf(UpdatePhase.AVAILABLE,UpdatePhase.INSTALL)
-        updateButton.background=rounded(if(emphasized) accent else Color.rgb(45,63,58),12)
-        updateButton.setTextColor(if(emphasized) dark else Color.WHITE)
+        updateButton.background=touchBackground(if(emphasized) accent else palette.raised,10)
+        updateButton.setTextColor(if(emphasized) palette.onAccent else palette.text)
     }
     private fun onUpdateClick() {
         when(updater.state.phase) {
             UpdatePhase.AVAILABLE -> updater.download()
             UpdatePhase.INSTALL -> launchUpdateInstaller()
             UpdatePhase.MIGRATE -> {
-                AlertDialog.Builder(this).setTitle("Switch to the signed release")
+                dialog().setTitle("Switch to the signed release")
                     .setMessage("Android requires every update to use the same signing certificate. Open the official GitHub Releases page and download the signed APK. If Android rejects installation over the debug build, uninstall the debug app first. Uninstalling deletes its local app data; exported gallery images are separate.")
                     .setNegativeButton("Cancel",null)
                     .setPositiveButton("Open releases") { _,_ ->
@@ -536,7 +781,7 @@ class MainActivity:Activity() {
                 } ?: error("Could not open file")
                 val mesh=ObjParser.parse(raw)
                 runOnUiThread { if(!isDestroyed) {
-                    if(paintTools) switchTools(false)
+                    if(paintTools) switchTools(AtelierTool.FURNITURE)
                     changeMode { chooseMesh(mesh) }
                     Toast.makeText(this,"OBJ loaded. Tap the floor to place.",Toast.LENGTH_LONG).show()
                 } }

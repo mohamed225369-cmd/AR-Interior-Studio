@@ -40,3 +40,8 @@ Test Paint/Furniture tabs, custom color, opacity, preview, undo, and update flow
 - Aim at wall beside window/door/sofa/painting; confirm AI paint only affects predicted wall pixels. Aim at floor next to rug, confirm non-floor excluded. Test mistaken or uncertain classes and low light.
 - Move quickly and across corners; stale masks must be rejected and paint paused, then recover on a stable view. Check same wall from both orientations and distances; confirm correct crop/rotation alignment. Disable/enable AI precision to verify explicit geometry fallback. Check save, undo, and furniture placement unaffected.
 - CI smoke test validates tensors/labels and invokes real model; device accuracy and latency still require physical verification. Benchmark against geometry-only on the same scene.
+
+## v0.6.0 Atelier UI
+- On Galaxy A55, paint a wall and place an object, then switch Light/Dark/Follow system in Studio settings. Verify AR edits, camera feed, current selection, and active updater remain intact. Relaunch and verify appearance persistence.
+- Check 320–411dp widths, large font settings, collapse/expand, scrollable palette, fixed Apply button, contrast, TalkBack selection labels and focus. Confirm camera reticle remains visible, and touch-through camera works outside panels. Check all three tool tabs and material selection, opacity, custom HEX, Undo, Save, OBJ import, Reset, AI status, permission denied and offline update states.
+- Verify actual live wall color stays the same when appearance switches. Do not infer physical UI quality or AR accuracy from CI alone.
