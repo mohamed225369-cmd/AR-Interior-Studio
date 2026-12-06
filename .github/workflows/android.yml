@@ -133,6 +133,30 @@ jobs:
           "$bt/apksigner" verify --print-certs release-output/AR-Interior-Studio.apk > "$RUNNER_TEMP/certificate.txt"
           export CERTIFICATE_SHA256=$(sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\1/p' "$RUNNER_TEMP/certificate.txt" | tr '[:upper:]' '[:lower:]')
           python3 scripts/release_manifest.py
+      - name: Reject signing key changes and non-increasing releases
+        if: steps.release.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease == false)] | length')
+          if [[ "$count" != 0 ]]; then
+            previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+            mkdir -p "$RUNNER_TEMP/previous-release"
+            gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern update.json --dir "$RUNNER_TEMP/previous-release"
+            python3 - "$RUNNER_TEMP/previous-release/update.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as old_file, open("release-output/update.json") as new_file:
+              old, new = json.load(old_file), json.load(new_file)
+          if old["certificateSha256"] != new["certificateSha256"]:
+              raise SystemExit("Signing certificate changed: refusing to publish incompatible update")
+          if new["versionCode"] <= old["versionCode"]:
+              raise SystemExit("Release versionCode must increase")
+          if old["packageName"] != new["packageName"]:
+              raise SystemExit("Package name changed")
+          PY
+          fi
       - name: Publish versioned GitHub Release
         if: steps.release.outputs.publish == 'true'
         shell: bash
