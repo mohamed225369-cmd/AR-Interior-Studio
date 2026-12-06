@@ -49,3 +49,98 @@ jobs:
             app/build/reports/
             app/build/test-results/
           if-no-files-found: ignore
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check signing configuration and version
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD != '' }}
+          HAS_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD != '' }}
+          HAS_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_KEY" != true || "$HAS_STORE_PASSWORD" != true || "$HAS_KEY_PASSWORD" != true || "$HAS_ALIAS" != true ]]; then
+            echo "::warning::Signed release skipped: configure all four ANDROID_RELEASE_* secrets (docs/RELEASE.md)."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          name=$(sed -nE 's/^[[:space:]]*versionName = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' app/build.gradle.kts)
+          code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts)
+          [[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$code" =~ ^[1-9][0-9]*$ ]]
+          tag="v$name"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; increment version to publish an update."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        if: steps.release.outputs.publish == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.release.outputs.publish == 'true'
+        with:
+          gradle-version: '8.9'
+          cache-read-only: true
+      - uses: android-actions/setup-android@v3
+        if: steps.release.outputs.publish == 'true'
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: Build unsigned release
+        if: steps.release.outputs.publish == 'true'
+        run: gradle --no-daemon --stacktrace :app:lintRelease :app:assembleRelease
+      - name: Sign and verify APK
+        if: steps.release.outputs.publish == 'true'
+        shell: bash
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          RELEASE_VERSION_NAME: ${{ steps.release.outputs.name }}
+          RELEASE_VERSION_CODE: ${{ steps.release.outputs.code }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ks=$(mktemp "$RUNNER_TEMP/interior-keystore.XXXXXX")
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 -d > "$ks"
+          unset ANDROID_RELEASE_KEYSTORE_BASE64
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p release-output
+          "$bt/zipalign" -f -P 16 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$ANDROID_RELEASE_KEY_ALIAS" \
+            --ks-pass env:ANDROID_RELEASE_STORE_PASSWORD --key-pass env:ANDROID_RELEASE_KEY_PASSWORD \
+            --out release-output/AR-Interior-Studio.apk "$RUNNER_TEMP/aligned.apk"
+          "$bt/apksigner" verify --print-certs release-output/AR-Interior-Studio.apk > "$RUNNER_TEMP/certificate.txt"
+          export CERTIFICATE_SHA256=$(sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\1/p' "$RUNNER_TEMP/certificate.txt" | tr '[:upper:]' '[:lower:]')
+          python3 scripts/release_manifest.py
+      - name: Publish versioned GitHub Release
+        if: steps.release.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" release-output/AR-Interior-Studio.apk release-output/update.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AR Interior Studio $TAG" \
+            --generate-notes --latest

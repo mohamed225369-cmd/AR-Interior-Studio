@@ -19,3 +19,9 @@ Next engineering milestones: semantic indoor wall masks + temporal reprojection,
 - With the center over empty space, Apply must be disabled. Aim at an eligible plane; outline/reticle turns green and Apply enables. Re-aim at empty space and verify it disables. Tap Apply and confirm the finish changes.
 - Test blue vertical and amber upward outlines, a wall in placement mode (not ready), erase on an unpainted surface (not ready), move without selection, guides off, and screenshots without guide overlays.
 - Pause/resume and confirm status recovers; check physical device shader initialization and aim alignment.
+
+## 0.3.0 updater
+- First launch with no release: show no signed release, without blocking the camera. Offline and rate limits must be recoverable via Check updates.
+- On two stable APKs signed by the same key: install older, publish newer; verify automatic check, Update now, percent, verification and installer. Deny then allow installation permission; cancel then retry install. Confirm newer version replaces older and no download after update.
+- Reject wrong hash, wrong package, different signer, equal or lower version for installation. A debug build should offer migration rather than download an incompatible update.
+- Verify camera remains responsive while checking/downloading. Test on Samsung A55, including Samsung Auto Blocker restrictions and system installer confirmation.

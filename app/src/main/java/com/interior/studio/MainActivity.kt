@@ -6,6 +6,13 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.interior.studio.update.AppUpdater
+import com.interior.studio.update.UpdatePhase
+import com.interior.studio.update.UpdatePolicy
+import com.interior.studio.update.UpdateState
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -39,6 +46,10 @@ class MainActivity:Activity() {
     private var selectedFinish="Default sage"
     private lateinit var controls:LinearLayout
     private lateinit var retry:Button
+    private lateinit var updater:AppUpdater
+    private lateinit var updateButton:Button
+    private lateinit var updateMessage:TextView
+    private var pendingInstallPermission=false
     private var session:Session?=null
     private var installRequested=false
     private var permissionRequested=false
@@ -85,6 +96,17 @@ class MainActivity:Activity() {
         top.addView(telemetry)
         retry=button("Retry camera") { startAr() }.apply { visibility=View.GONE }
         top.addView(retry)
+        val updateRow=LinearLayout(this).apply {
+            orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL
+        }
+        updateMessage=TextView(this).apply {
+            text="Checking app updates…"; textSize=11f; setTextColor(Color.rgb(201,215,210)); maxLines=3
+        }
+        updateRow.addView(updateMessage,LinearLayout.LayoutParams(0,-2,1f))
+        updateButton=button("Updates") { onUpdateClick() }
+        updateRow.addView(updateButton)
+        top.addView(updateRow)
+        updater=AppUpdater(this) { value -> runOnUiThread { if(!isDestroyed) showUpdate(value) } }
         root.addView(top,FrameLayout.LayoutParams(-1,-2,Gravity.TOP).apply { setMargins(dp(12),dp(12),dp(12),0) })
         aim=TextView(this).apply {
             text="⊕"; textSize=36f; gravity=Gravity.CENTER; setTextColor(Color.rgb(255,196,92))
@@ -287,14 +309,84 @@ class MainActivity:Activity() {
             surface.onResume()
         } catch(e:Exception) { fail("AR unavailable: "+e.javaClass.simpleName+". Check device support and Google Play Services for AR.") }
     }
-    override fun onResume() { super.onResume(); startAr() }
+    override fun onResume() {
+        super.onResume()
+        if(pendingInstallPermission) {
+            pendingInstallPermission=false
+            if(packageManager.canRequestPackageInstalls()) {
+                launchUpdateInstaller()
+                return
+            }
+            Toast.makeText(this,"Installation permission not enabled. Tap Install to try again.",Toast.LENGTH_LONG).show()
+        }
+        startAr()
+        updater.check()
+    }
+    private fun showUpdate(value:UpdateState) {
+        updateMessage.text=value.message
+        updateButton.isEnabled=value.phase!=UpdatePhase.CHECKING && value.phase!=UpdatePhase.DOWNLOADING
+        updateButton.alpha=if(updateButton.isEnabled) 1f else .55f
+        updateButton.text=when(value.phase) {
+            UpdatePhase.CHECKING -> "Checking…"
+            UpdatePhase.DOWNLOADING -> "Downloading…"
+            UpdatePhase.AVAILABLE -> "Update now"
+            UpdatePhase.INSTALL -> "Install"
+            UpdatePhase.MIGRATE -> "Get release"
+            else -> "Check updates"
+        }
+        val emphasized=value.phase in setOf(UpdatePhase.AVAILABLE,UpdatePhase.INSTALL)
+        updateButton.background=rounded(if(emphasized) accent else Color.rgb(45,63,58),12)
+        updateButton.setTextColor(if(emphasized) dark else Color.WHITE)
+    }
+    private fun onUpdateClick() {
+        when(updater.state.phase) {
+            UpdatePhase.AVAILABLE -> updater.download()
+            UpdatePhase.INSTALL -> launchUpdateInstaller()
+            UpdatePhase.MIGRATE -> {
+                AlertDialog.Builder(this).setTitle("Switch to the signed release")
+                    .setMessage("Android requires every update to use the same signing certificate. Open the official GitHub Releases page and download the signed APK. If Android rejects installation over the debug build, uninstall the debug app first. Uninstalling deletes its local app data; exported gallery images are separate.")
+                    .setNegativeButton("Cancel",null)
+                    .setPositiveButton("Open releases") { _,_ ->
+                        try { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(UpdatePolicy.RELEASES))) }
+                        catch(_:Exception) { Toast.makeText(this,"No browser available",Toast.LENGTH_LONG).show() }
+                    }.show()
+            }
+            UpdatePhase.CHECKING, UpdatePhase.DOWNLOADING -> Unit
+            else -> updater.check(true)
+        }
+    }
+    private fun launchUpdateInstaller() {
+        val file=updater.state.apk ?: return
+        if(!file.isFile) {
+            Toast.makeText(this,"Downloaded file is missing. Restart the app and check updates.",Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            if(!packageManager.canRequestPackageInstalls()) {
+                pendingInstallPermission=true
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+packageName)))
+                return
+            }
+            val uri=FileProvider.getUriForFile(this,packageName+".updates",file)
+            @Suppress("DEPRECATION")
+            val install=Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                data=uri
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData=android.content.ClipData.newRawUri("Verified app update",uri)
+            }
+            startActivity(install)
+        } catch(_:Exception) {
+            pendingInstallPermission=false
+            Toast.makeText(this,"Android could not open the installer. Check install permission.",Toast.LENGTH_LONG).show()
+        }
+    }
     override fun onPause() {
         if(running) {
             running=false; surface.onPause(); renderer.session=null; session?.pause()
         }
         super.onPause()
     }
-    override fun onDestroy() { session?.close(); session=null; worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() { updater.close(); session?.close(); session=null; worker.shutdown(); super.onDestroy() }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==101 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) startAr()

@@ -9,8 +9,8 @@ android {
         applicationId = "com.interior.studio"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -24,5 +24,6 @@ android {
 }
 dependencies {
     implementation("com.google.ar:core:1.48.0")
+    implementation("androidx.core:core:1.15.0")
     testImplementation("junit:junit:4.13.2")
 }

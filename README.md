@@ -1,4 +1,4 @@
-# AR Interior Studio — Android MVP 0.2.0
+# AR Interior Studio — Android MVP 0.3.0
 
 Android-native live AR interior editor. No Unity, server, account, or cloud inference.
 
@@ -28,3 +28,6 @@ This is a geometry-based MVP, not semantic segmentation or a production release.
 
 ## References
 [ARCore Android SDK](https://github.com/google-ar/arcore-android-sdk) · [Depth API](https://developers.google.com/ar/develop/java/depth/developer-guide)
+
+## In-app updates (sideloaded builds)
+The app checks the public GitHub Releases endpoint automatically on launch (at most once every six hours per running app process). A newer compatible signed release offers Update now, shows download progress, validates the SHA-256, package, version and signing certificate, then opens Android's installer after the user taps Install. Android requires permission and confirmation; this app never silently installs. The AR camera and AI features do not use the network. A signed release must be published before the updater can offer an update. Debug CI APKs have ephemeral signing keys; migrate once to the stable signed release. See [release setup](docs/RELEASE.md).
