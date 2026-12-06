@@ -206,8 +206,8 @@ internal class Gpu {
                 vec2 screen=ndc*0.5+0.5;
                 vec2 uv=uUvOrigin+screen.x*uUvX+screen.y*uUvY;
                 if(uHasDepth==1 && all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0)))){
-                    vec4 packed=texture2D(uDepth,uv);
-                    float real=(packed.r*255.0+packed.a*65280.0)*0.001;
+                    vec4 depthSample=texture2D(uDepth,uv);
+                    float real=(depthSample.r*255.0+depthSample.a*65280.0)*0.001;
                     float tolerance=uPaint==1?max(0.14,vDepth*0.045):max(0.07,vDepth*0.025);
                     if(real>0.001 && vDepth>real+tolerance) discard;
                 }
