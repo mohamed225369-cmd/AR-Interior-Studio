@@ -81,7 +81,7 @@ class MainActivity:Activity() {
             orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(10),dp(14),dp(10))
             background=rounded(Color.argb(224,20,32,30),18)
         }
-        top.addView(TextView(this).apply { text="INTERIOR STUDIO  /  LIVE"; textSize=13f; setTextColor(accent); typeface=Typeface.DEFAULT_BOLD })
+        top.addView(TextView(this).apply { text="INTERIOR STUDIO  /  v"+BuildConfig.VERSION_NAME; textSize=13f; setTextColor(accent); typeface=Typeface.DEFAULT_BOLD })
         val stageRow=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL; orientation=LinearLayout.HORIZONTAL }
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply {
             isIndeterminate=true; contentDescription="AR initialization or scanning in progress"
@@ -356,9 +356,10 @@ class MainActivity:Activity() {
         }
     }
     private fun launchUpdateInstaller() {
-        val file=updater.state.apk ?: return
-        if(!file.isFile) {
-            Toast.makeText(this,"Downloaded file is missing. Restart the app and check updates.",Toast.LENGTH_LONG).show()
+        val file=updater.state.apk
+        if(file==null || !file.isFile) {
+            updater.recoverMissingDownload()
+            Toast.makeText(this,"Downloaded file was cleared. Download the update again.",Toast.LENGTH_LONG).show()
             return
         }
         try {

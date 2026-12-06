@@ -25,3 +25,9 @@ Next engineering milestones: semantic indoor wall masks + temporal reprojection,
 - On two stable APKs signed by the same key: install older, publish newer; verify automatic check, Update now, percent, verification and installer. Deny then allow installation permission; cancel then retry install. Confirm newer version replaces older and no download after update.
 - Reject wrong hash, wrong package, different signer, equal or lower version for installation. A debug build should offer migration rather than download an incompatible update.
 - Verify camera remains responsive while checking/downloading. Test on Samsung A55, including Samsung Auto Blocker restrictions and system installer confirmation.
+
+## v0.3.0 to v0.3.1 migration test
+1. Install signed v0.3.0 (not CI debug) and open the app online. Use Check updates if the app was already open.
+2. Verify v0.3.1 is offered. Download and confirm Android's installer. Do not uninstall v0.3.0.
+3. Reopen and verify the header reads v0.3.1 and update state reads current. Confirm the camera, scanning guides and gallery export work.
+4. For future updates, test cached APK reuse after app restart, cache deletion recovery, bad hashes, and offline check/retry. Device execution is required; release publication alone does not prove successful installation.

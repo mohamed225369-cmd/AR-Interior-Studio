@@ -33,6 +33,15 @@ internal object UpdatePolicy {
         validTag(tag) && tag=="v$versionName" && versionCode in 1..2100000000L &&
             apkBytes in 1..MAX_APK_BYTES && validHash(checksum) && validHash(signer)
 
+    fun checkInterval(retrySoon:Boolean):Long = if(retrySoon) 60L*1000 else 6L*60*60*1000
+
+    fun downloadPercent(downloaded:Long,expected:Long):Int {
+        require(expected in 1..MAX_APK_BYTES)
+        return (downloaded.coerceIn(0,expected)*100/expected).toInt()
+    }
+
+    fun formatBytes(bytes:Long):String = String.format(Locale.ROOT,"%.2f MB",bytes/1000000.0)
+
     enum class Decision { CURRENT, AVAILABLE, DIFFERENT_SIGNER, OLDER }
     fun decide(installedCode:Long,releaseCode:Long,installedSigner:String,releaseSigner:String):Decision {
         if(releaseCode<installedCode) return Decision.OLDER

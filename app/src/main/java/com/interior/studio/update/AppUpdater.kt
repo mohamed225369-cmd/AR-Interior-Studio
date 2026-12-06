@@ -31,15 +31,20 @@ internal class AppUpdater(context:Context, private val callback:(UpdateState)->U
         private set
     private var lastCheck=-1L
     private val updateDir=File(app.cacheDir,"updates")
+    private val cachedApk:File get() = File(updateDir,"update.apk")
     private class NoRelease:Exception()
 
     private fun publish(value:UpdateState) {
         if(!closed) { state=value; callback(value) }
     }
     fun check(force:Boolean=false) {
-        if(closed || state.phase in setOf(UpdatePhase.CHECKING,UpdatePhase.DOWNLOADING,UpdatePhase.INSTALL)) return
+        if(closed || state.phase in setOf(UpdatePhase.CHECKING,UpdatePhase.DOWNLOADING)) return
+        if(state.phase==UpdatePhase.INSTALL) {
+            if(state.apk?.isFile!=true) recoverMissingDownload()
+            return
+        }
         val now=SystemClock.elapsedRealtime()
-        if(!force && lastCheck>=0 && now-lastCheck<6L*60*60*1000) return
+        if(!force && lastCheck>=0 && now-lastCheck<UpdatePolicy.checkInterval(state.phase==UpdatePhase.ERROR || state.phase==UpdatePhase.NO_RELEASE)) return
         lastCheck=now
         publish(UpdateState(UpdatePhase.CHECKING,"Checking GitHub Releases…"))
         executor.execute {
@@ -48,14 +53,26 @@ internal class AppUpdater(context:Context, private val callback:(UpdateState)->U
                 val installed=installedPackage()
                 val signer=certificate(installed)
                 when(UpdatePolicy.decide(installed.longVersionCode,info.versionCode,signer,info.signer)) {
-                    UpdatePolicy.Decision.AVAILABLE -> publish(UpdateState(UpdatePhase.AVAILABLE,
-                        "Version "+info.versionName+" is available",info))
-                    UpdatePolicy.Decision.DIFFERENT_SIGNER -> publish(UpdateState(UpdatePhase.MIGRATE,
-                        "This build has a different signing key. Install the official signed release once.",info))
-                    UpdatePolicy.Decision.CURRENT -> publish(UpdateState(UpdatePhase.CURRENT,
-                        "You're up to date • "+info.versionName))
-                    UpdatePolicy.Decision.OLDER -> publish(UpdateState(UpdatePhase.CURRENT,
-                        "Installed version is newer than the published release"))
+                    UpdatePolicy.Decision.AVAILABLE -> {
+                        // Reuse only an exact, fully re-verified download from an earlier launch.
+                        if(verifiedCache(info)) {
+                            publish(UpdateState(UpdatePhase.INSTALL,"Verified update "+info.versionName+" • ready to install",info,cachedApk))
+                        } else publish(UpdateState(UpdatePhase.AVAILABLE,
+                            "Version "+info.versionName+" available • "+UpdatePolicy.formatBytes(info.bytes),info))
+                    }
+                    UpdatePolicy.Decision.DIFFERENT_SIGNER -> {
+                        cachedApk.delete()
+                        publish(UpdateState(UpdatePhase.MIGRATE,
+                            "This build has a different signing key. Install the official signed release once.",info))
+                    }
+                    UpdatePolicy.Decision.CURRENT -> {
+                        cachedApk.delete()
+                        publish(UpdateState(UpdatePhase.CURRENT,"You're up to date • "+info.versionName))
+                    }
+                    UpdatePolicy.Decision.OLDER -> {
+                        cachedApk.delete()
+                        publish(UpdateState(UpdatePhase.CURRENT,"Installed version is newer than the published release"))
+                    }
                 }
             } catch(_:NoRelease) {
                 publish(UpdateState(UpdatePhase.NO_RELEASE,"No signed release published yet"))
@@ -65,13 +82,49 @@ internal class AppUpdater(context:Context, private val callback:(UpdateState)->U
         }
     }
 
+    fun recoverMissingDownload() {
+        val previous=state
+        val info=previous.release ?: return
+        if(closed || previous.phase!=UpdatePhase.INSTALL) return
+        if(previous.apk?.isFile==true) return
+        publish(UpdateState(UpdatePhase.AVAILABLE,"Downloaded file was cleared • download again",info))
+    }
+
+    private fun verifiedCache(info:ReleaseInfo):Boolean {
+        val file=cachedApk
+        if(!file.isFile) return false
+        return try {
+            require(file.length()==info.bytes)
+            val digest=MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer=ByteArray(64*1024)
+                var total=0L
+                while(true) {
+                    check(!closed && !Thread.currentThread().isInterrupted)
+                    val count=input.read(buffer)
+                    if(count<0) break
+                    total+=count
+                    require(total<=info.bytes)
+                    digest.update(buffer,0,count)
+                }
+                require(total==info.bytes)
+            }
+            require(hex(digest.digest())==info.checksum)
+            verifyArchive(file,info)
+            true
+        } catch(_:Exception) {
+            if(!closed) file.delete()
+            false
+        }
+    }
+
     fun download() {
         val info=state.release ?: return
         if(closed || state.phase!=UpdatePhase.AVAILABLE) return
         publish(UpdateState(UpdatePhase.DOWNLOADING,"Downloading "+info.versionName+" • 0%",info))
         executor.execute {
             val part=File(updateDir,"download-part.apk")
-            val target=File(updateDir,"update.apk")
+            val target=cachedApk
             try {
                 check(updateDir.isDirectory || updateDir.mkdirs()) { "Cannot prepare download folder" }
                 part.delete()
@@ -92,10 +145,10 @@ internal class AppUpdater(context:Context, private val callback:(UpdateState)->U
                                 total+=count
                                 require(total<=info.bytes && total<=UpdatePolicy.MAX_APK_BYTES) { "APK exceeds declared size" }
                                 digest.update(buffer,0,count); output.write(buffer,0,count)
-                                val percent=(total*100/info.bytes).toInt().coerceIn(0,100)
-                                if(percent>=lastPercent+5) {
+                                val percent=UpdatePolicy.downloadPercent(total,info.bytes)
+                                if(percent>=lastPercent+5 || (percent==100 && lastPercent!=100)) {
                                     lastPercent=percent
-                                    publish(UpdateState(UpdatePhase.DOWNLOADING,"Downloading "+info.versionName+" • "+percent+"%",info))
+                                    publish(UpdateState(UpdatePhase.DOWNLOADING,"Downloading "+percent+"% • "+UpdatePolicy.formatBytes(total)+" / "+UpdatePolicy.formatBytes(info.bytes),info))
                                 }
                             }
                         }

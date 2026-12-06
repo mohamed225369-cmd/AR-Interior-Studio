@@ -1,4 +1,4 @@
-# AR Interior Studio — Android MVP 0.3.0
+# AR Interior Studio — Android MVP 0.3.1
 
 Android-native live AR interior editor. No Unity, server, account, or cloud inference.
 
@@ -24,10 +24,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 Kotlin + Android UI + ARCore + a purpose-built OpenGL ES camera/scene renderer. One camera source; GL-thread-confined scene state, anchors for objects, tracked plane polygons for finishes, optional ARCore Depth API for approximate real-world occlusion. Procedural meshes and bounded OBJ parser; the screenshot and OBJ I/O run off the UI thread.
 
 ## Limits / honest first release
-This is a geometry-based MVP, not semantic segmentation or a production release. Wall boundaries are ARCore estimates; door/window masking and thin object occlusion are imperfect, especially without depth. Wood and tile are procedural approximations, not photorealistic materials. No permanent spatial relocalization, room mesh reconstruction, GLB/PBR, true cast shadows, or removal of real furniture. Edits are live for the current session; images are saved, not editable room projects. Debug APK only. CI compilation and a physical-device test are required before declaring it ready for wider use. See docs/DEVICE-TEST.md.
+This is a geometry-based MVP, not semantic segmentation or a production release. Wall boundaries are ARCore estimates; door/window masking and thin object occlusion are imperfect, especially without depth. Wood and tile are procedural approximations, not photorealistic materials. No permanent spatial relocalization, room mesh reconstruction, GLB/PBR, true cast shadows, or removal of real furniture. Edits are live for the current session; images are saved, not editable room projects. Signed APK releases and debug CI builds are available. CI compilation and a physical-device test are required before declaring it ready for wider use. See docs/DEVICE-TEST.md.
 
 ## References
 [ARCore Android SDK](https://github.com/google-ar/arcore-android-sdk) · [Depth API](https://developers.google.com/ar/develop/java/depth/developer-guide)
 
 ## In-app updates (sideloaded builds)
 The app checks the public GitHub Releases endpoint automatically on launch (at most once every six hours per running app process). A newer compatible signed release offers Update now, shows download progress, validates the SHA-256, package, version and signing certificate, then opens Android's installer after the user taps Install. Android requires permission and confirmation; this app never silently installs. The AR camera and AI features do not use the network. A signed release must be published before the updater can offer an update. Debug CI APKs have ephemeral signing keys; migrate once to the stable signed release. See [release setup](docs/RELEASE.md).
+
+### v0.3.1
+Shows the installed version in the camera header and the update download size and progress. A previously downloaded APK is reused after app restart only if its size, SHA-256, package, newer version and signer still match the latest published manifest. Missing cache files offer a new download; failed/no-release checks can retry automatically on resume after one minute, and manual checks remain available. Use signed v0.3.0 to test updating to v0.3.1.
