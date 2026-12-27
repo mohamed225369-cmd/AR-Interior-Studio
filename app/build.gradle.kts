@@ -25,7 +25,7 @@ android {
 }
 dependencies {
     implementation("com.google.ar:core:1.48.0")
-    implementation("androidx.core:core:1.15.0")
+    implementation("androidx.core:core:1.20.0")
     implementation("com.google.ai.edge.litert:litert:1.4.2")
     testImplementation("junit:junit:4.13.2")
 }
